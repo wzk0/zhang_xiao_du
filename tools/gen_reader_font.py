@@ -138,6 +138,7 @@ EXTRA_LEADING = 4  # line_height = size + EXTRA_LEADING, a layout parameter
 # Chinese punctuation and UI symbols. U+3000 (ideographic space) must be a real
 # blank glyph with a full-width advance; excluding it produces rows of tofu.
 COMMON_SYMBOLS = (
+    "\u00a0"  # EPUB non-breaking space
     "，。！？：；、‘’“”（）【】《》〈〉「」『』…—·～￥％＋－×÷"
     "　"  # U+3000 ideographic space
     "↑↓←→✓✗●○★☆■□▲▼§¶℃°±"
@@ -360,6 +361,8 @@ def render_glyph(font, latin_font, ch: str, ascent: int, bpp: int, strike_info=N
     None for the Noto path. Advance width still comes from Noto in BOTH cases,
     so switching the rasterisation source never changes pagination.
     """
+    if ch == "\u00a0":
+        ch = " "  # Use the same blank and advance even if the source lacks NBSP.
     adv_w = int(round(font.getlength(ch) * 16))  # LVGL adv_w unit = 1/16 px
 
     # Small Hanzi: native square dot-matrix box, placed on the shared baseline.

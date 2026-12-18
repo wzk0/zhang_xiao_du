@@ -127,6 +127,13 @@ def check_font_file(path: Path, inventory: set[int]) -> None:
             f"{len(inventory)} code points; regenerate with tools/gen_reader_font.py"
         )
 
+    if 0xA0 not in inventory:
+        raise RuntimeError("missing U+00A0 non-breaking space")
+    metrics = re.findall(r"\.adv_w = (\d+), \.box_w = (\d+), \.box_h = (\d+)", dsc.group(1))
+    nbsp = metrics[sorted(inventory).index(0xA0) + 1]
+    if nbsp != metrics[1] or nbsp[1:] != ("0", "0") or int(nbsp[0]) == 0:
+        raise RuntimeError(f"{path.name}: NBSP must match the blank ASCII space")
+
     # Rebuild the cmap coverage: ASCII FORMAT0_TINY (32..126) plus every
     # unicode_list offset relative to its group's range_start.
     emitted: set[int] = set(range(0x20, 0x7F))
@@ -405,13 +412,13 @@ def check_native_geometry(path: Path) -> None:
 # Hash non-Latin bitmaps and metrics, Latin advances, and cmap geometry.
 FROZEN_SIZES = (12, 13, 14, 15, 16, 18, 20)
 FROZEN_DATA_SHA256 = {
-    12: "921075352d003b1a4d0a3402d3af015b00ed5dcbc97faa58783e9f64c608367d",
-    13: "447d8311f86bbc1d9919810bd88486dbc45f5114cd46db39ec819b230136212e",
-    14: "230653e7ba0f413a81edfcc31be37a95f37d6b8d6e2a562425933704affa6bd9",
-    15: "4474c8fffeddbe4b1c0dd00c3a2db6fdea64045b35511eb79a91ae4dc3cceed2",
-    16: "c98ae1ec3910574439355b7b2d6b383dfdee12e315aa25d6a89378fdf8c975fe",
-    18: "a24dfc067b62f8b1fb6bf814fbf79d022c3c4330af83728440fa03a0344719eb",
-    20: "65944540ae9bb3f48391afe2a4793e8d0ad4c89f7830318eaa665886f72a769c",
+    12: "6488c4a922c61985ef4b29210bf1e02f15df0ebdad6dc6498db7864197a2487b",
+    13: "6dc27a5d0fa55b9e2b7219bb7f7693c8a904557748c3ba9e100ac373d9f861e6",
+    14: "1ccb87665cbac019560c34fe9a2a95d9df9646ea0b7e16808f73aae88c12636c",
+    15: "67e9e927ca1de7bbc2a00219b560f9f174feb00abee8b26a3bc71d8b828cabfb",
+    16: "c59c52dcba8318adb3ae47fbd4cdc2a211d8927d83a889e90260ee960eef6d08",
+    18: "f2f220c3cee7524e93f7ad7ccee5b0c2d26324db125364264eeabce278ce9d15",
+    20: "f3e7851ac841eff58fadc7ee75b73c1002639a002e281b70c9e3c258177893fb",
 }
 
 

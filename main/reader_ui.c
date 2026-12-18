@@ -18,8 +18,8 @@
 #include <stdio.h>
 #include <string.h>
 
-// Two palettes share one widget tree: every C_* name resolves through g_pal,
-// which new_screen() refreshes from s_dark before any widget is built. Keeping
+// Three palettes share one widget tree: every C_* name resolves through g_pal,
+// which new_screen() refreshes from s_theme before any widget is built. Keeping
 // the names means the individual screens never branch on the theme.
 typedef struct {
     lv_color_t paper;    // page background
@@ -32,7 +32,7 @@ typedef struct {
 } reader_palette_t;
 
 static reader_palette_t g_pal;
-static bool s_dark;
+static reader_theme_t s_theme;
 
 // Transient reader-footer message owned by the application. 32 B holds the
 // longest hint ("使用指南不可删除", eight Hanzi) without truncation.
@@ -48,7 +48,15 @@ static char s_hint[32];
 
 static void apply_palette(void)
 {
-    if (s_dark) {
+    if (s_theme == READER_MINT) {
+        g_pal.paper   = lv_color_hex(0xD4EBD8);
+        g_pal.surface = lv_color_hex(0xB7DCC3);
+        g_pal.ink     = lv_color_hex(0x182F26);
+        g_pal.sub     = lv_color_hex(0x476655);
+        g_pal.accent  = lv_color_hex(0x136247);
+        g_pal.action  = lv_color_hex(0x235B73);
+        g_pal.line    = lv_color_hex(0xA6CBB2);
+    } else if (s_theme == READER_DARK) {
         g_pal.paper   = lv_color_hex(0x121110);
         g_pal.surface = lv_color_hex(0x26221B);
         g_pal.ink     = lv_color_hex(0xEDE7DD);
@@ -67,9 +75,9 @@ static void apply_palette(void)
     }
 }
 
-void reader_ui_set_dark(bool dark)
+void reader_ui_set_theme(reader_theme_t theme)
 {
-    s_dark = dark;
+    s_theme = theme;
 }
 
 void reader_ui_set_hint(const char *text)
@@ -113,7 +121,7 @@ void reader_ui_init(void)
     s_battery = NULL;
     s_load_status = s_load_bar = NULL;
     s_current = READER_SCREEN_LIBRARY;
-    s_dark = false;
+    s_theme = READER_PAPER;
     apply_palette();
 }
 
@@ -386,7 +394,7 @@ static void library_row(lv_obj_t *scr, int y, int list_index, int count,
 
     if (is_action) {
         lv_label_set_text(name, "阅读设置");
-        lv_label_set_text(meta, "字号 · 亮度 · 深色 · 沉浸 · 存储");
+        lv_label_set_text(meta, "字号 · 亮度 · 主题 · 沉浸 · 存储");
     } else {
         const reader_book_info_t *b = &books[list_index];
         lv_label_set_text(name, b->title);
@@ -786,7 +794,7 @@ void reader_ui_render_autopage_picker(int auto_seconds, const char *battery)
 }
 
 void reader_ui_render_settings(int selected, int font_size, int backlight,
-                               int auto_seconds, int idle_seconds, int dark,
+                               int auto_seconds, int idle_seconds, reader_theme_t theme,
                                int immersive, const char *battery)
 {
     lv_obj_t *scr = new_screen(READER_SCREEN_SETTINGS);
@@ -797,7 +805,7 @@ void reader_ui_render_settings(int selected, int font_size, int backlight,
     // order a reader is most likely to reach for them.
     enum { SETTING_ROWS = 8 };
     const char *names[SETTING_ROWS] = { "接收新书", "正文字号", "屏幕亮度",
-                                        "自动翻页", "自动息屏", "深色模式",
+                                        "自动翻页", "自动息屏", "阅读主题",
                                         "沉浸模式", "存储空间" };
     char values[SETTING_ROWS][24];
     // The ">" marks a row that opens its own page instead of toggling in place.
@@ -806,7 +814,7 @@ void reader_ui_render_settings(int selected, int font_size, int backlight,
     snprintf(values[2], sizeof(values[2]), "%d%% >", backlight);
     snprintf(values[3], sizeof(values[3]), "%d 秒 >", auto_seconds);
     snprintf(values[4], sizeof(values[4]), "%d 秒", idle_seconds);
-    snprintf(values[5], sizeof(values[5]), "%s", dark ? "开" : "关");
+    snprintf(values[5], sizeof(values[5]), "%s", theme == READER_MINT ? "淡绿" : theme == READER_DARK ? "深色" : "亮色");
     snprintf(values[6], sizeof(values[6]), "%s", immersive ? "开" : "关");
     snprintf(values[7], sizeof(values[7]), "%s", "查看剩余 >");
 

@@ -73,7 +73,7 @@ static bool g_slow_index;
 
 void reader_ui_init(void) { }
 void reader_ui_deinit(void) { }
-void reader_ui_set_dark(bool dark) { (void)dark; }
+void reader_ui_set_theme(reader_theme_t theme) { (void)theme; }
 void reader_ui_set_hint(const char *text) { (void)text; }
 void reader_ui_update_loading(const char *title, const char *phase, unsigned percent)
 {
@@ -120,11 +120,11 @@ void reader_ui_render_toc(const reader_book_index_t *index, int mark_count,
     }
 }
 void reader_ui_render_settings(int selected, int font_size, int backlight,
-                               int auto_seconds, int idle_seconds, int dark,
+                               int auto_seconds, int idle_seconds, reader_theme_t theme,
                                int immersive, const char *battery)
 {
     (void)selected; (void)font_size; (void)backlight; (void)idle_seconds;
-    (void)dark; (void)immersive; (void)battery;
+    (void)theme; (void)immersive; (void)battery;
     g_settings_auto_seconds = auto_seconds;
     g_rendered = READER_SCREEN_SETTINGS;
 }
@@ -1322,6 +1322,13 @@ static void test_ruler_settings_and_auto_page(void)
     // --- reading screen toggle ---------------------------------------------
     tap(BSP_BTN_DOWN);
     tap(BSP_BTN_DOWN);
+    CHECK(s_state.setting_selected == 5);
+    tap(BSP_BTN_OK);
+    CHECK(s_state.theme == READER_DARK);
+    tap(BSP_BTN_OK);
+    CHECK(s_state.theme == READER_MINT && *setting_slot("dark") == READER_MINT);
+    tap(BSP_BTN_OK);
+    CHECK(s_state.theme == READER_PAPER);
     tap(BSP_BTN_DOWN);
     tap(BSP_BTN_DOWN);                      // row 7 = 存储空间
     CHECK(s_state.setting_selected == 7);

@@ -549,8 +549,18 @@ esp_err_t reader_store_build_index(const char *id, reader_book_index_t *out,
     uint32_t total = z->original_size;
     uint32_t file_size = (uint32_t)z->file_size;
     bool cacheable = s_store_mounted && valid_uploaded_id(id);
-    if (cacheable && cache_read(id, 'i', total, file_size, out, sizeof(*out)) == sizeof(*out) &&
-        out->count > 0 && out->count <= READER_MAX_CHAPTERS) return ESP_OK;
+    // Store just the populated entries. Old fixed-size records are larger
+    // than items[] and are automatically regenerated on their first use.
+    if (cacheable) {
+        uint32_t chars;
+        size_t bytes = cache_read_ex(id, 'i', total, file_size, &chars,
+                                     out->items, sizeof(out->items));
+        if (bytes && bytes % sizeof(out->items[0]) == 0 && chars <= total) {
+            out->count = bytes / sizeof(out->items[0]);
+            out->char_count = chars;
+            return ESP_OK;
+        }
+    }
 
     memset(out, 0, sizeof(*out));
     static char chunk[1024];
@@ -589,7 +599,8 @@ esp_err_t reader_store_build_index(const char *id, reader_book_index_t *out,
         snprintf(out->items[0].title, sizeof(out->items[0].title), "%s", "开篇");
         out->count = 1;
     }
-    if (cacheable) cache_write(id, 'i', total, file_size, out, sizeof(*out));
+    if (cacheable) cache_write_ex(id, 'i', total, file_size, out->char_count,
+                                  out->items, out->count * sizeof(out->items[0]));
     return ESP_OK;
 }
 

@@ -134,6 +134,7 @@ int reader_paginate_fit(const char *text, size_t text_len, size_t start,
         if (cp == '\t') units = 2;
 
         uint32_t drawn = (cp == '\t' || cp == READER_INVALID_CP) ? '?' : cp;
+        if (drawn == 0xA0) drawn = ' ';  // Measure NBSP without changing its UTF-8 bytes.
         int advance = font_px;
         if (ascii_advance && drawn >= 32 && drawn <= 126) {
             advance = (ascii_advance[drawn - 32] + 8) / 16;

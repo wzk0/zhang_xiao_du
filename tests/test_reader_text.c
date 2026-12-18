@@ -93,6 +93,12 @@ static void test_pixel_width_preserves_text(void)
     CHECK(reader_paginate_fit(text, strlen(text), page.next, 24, 1, 16, 204, advances,
                               out, sizeof(out), &page) == 0);
     CHECK(strcmp(out, "WW") == 0 && page.is_last);
+
+    text = "W\xC2\xA0W";
+    advances[0] = 64;
+    CHECK(reader_paginate_fit(text, strlen(text), 0, 24, 1, 16, 32, advances,
+                              out, sizeof(out), &page) == 0);
+    CHECK(strcmp(out, text) == 0 && page.next == strlen(text) && page.is_last);
 }
 
 static void test_pagination_cjk(void)

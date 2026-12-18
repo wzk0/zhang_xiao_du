@@ -37,9 +37,11 @@ typedef enum {
 void reader_ui_init(void);
 void reader_ui_deinit(void);
 
-// Selects the light (paper) or dark palette. The next full render rebuilds
+typedef enum { READER_PAPER, READER_DARK, READER_MINT, READER_THEME_COUNT } reader_theme_t;
+
+// The next full render rebuilds
 // every widget with the new colours; in-place refresh calls do not recolour.
-void reader_ui_set_dark(bool dark);
+void reader_ui_set_theme(reader_theme_t theme);
 
 // Overlay for a long-running book-open operation. Replaced on the next render.
 void reader_ui_update_loading(const char *title, const char *phase, unsigned percent);
@@ -84,7 +86,7 @@ void reader_ui_render_toc(const reader_book_index_t *index,
 // `auto_seconds` is the auto page-turn interval (0 = off); the row opens its own
 // ruler page, exactly like 正文字号 and 屏幕亮度 do.
 void reader_ui_render_settings(int selected, int font_size, int backlight,
-                               int auto_seconds, int idle_seconds, int dark,
+                               int auto_seconds, int idle_seconds, reader_theme_t theme,
                                int immersive, const char *battery);
 // Brightness ruler: a big percentage, the ladder as dots, and the actual change
 // applied live while the reader scrolls it.

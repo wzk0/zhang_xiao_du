@@ -94,7 +94,7 @@ typedef struct {
     // session's live on/off state lives in s_auto_mode.
     int auto_seconds;
     int idle_seconds;
-    int dark;
+    reader_theme_t theme;
     int immersive;
     int settings_from_reader;
 
@@ -372,7 +372,7 @@ static void update_page_number(void)
 // numbers and bookmarks computed with the old rules.
 static uint32_t history_layout_key(void)
 {
-    return 0x10000u | ((uint32_t)s_state.font_size << 1) | (s_state.immersive != 0);
+    return 0x20000u | ((uint32_t)s_state.font_size << 1) | (s_state.immersive != 0);
 }
 
 static void save_resume_history(void)
@@ -472,7 +472,7 @@ static void render_screen_locked(void)
     size_t total = 0, used = 0, free_b = 0;
 
     // Must precede the switch: new_screen() reads the palette when it builds.
-    reader_ui_set_dark(s_state.dark != 0);
+    reader_ui_set_theme(s_state.theme);
     reader_ui_set_hint(s_hint);
     switch (s_state.screen) {
     case READER_SCREEN_LIBRARY:
@@ -496,7 +496,7 @@ static void render_screen_locked(void)
     case READER_SCREEN_SETTINGS:
         reader_ui_render_settings(s_state.setting_selected, s_state.font_size,
                                   s_state.backlight, s_state.auto_seconds,
-                                  s_state.idle_seconds, s_state.dark,
+                                  s_state.idle_seconds, s_state.theme,
                                   s_state.immersive, battery);
         break;
     case READER_SCREEN_FONT_PICKER:
@@ -1148,8 +1148,8 @@ static void cycle_setting(int row)
         reader_store_set_setting("idle", (uint8_t)s_state.idle_seconds);
         break;
     case 5:
-        s_state.dark = !s_state.dark;
-        reader_store_set_setting("dark", (uint8_t)s_state.dark);
+        s_state.theme = (s_state.theme + 1) % READER_THEME_COUNT;
+        reader_store_set_setting("dark", (uint8_t)s_state.theme);
         break;
     case 6:
         s_state.immersive = !s_state.immersive;
@@ -1744,7 +1744,9 @@ esp_err_t reader_app_init(bsp_btn_cb_t key_cb)
         s_state.idle_seconds != 120) {
         s_state.idle_seconds = 60;
     }
-    s_state.dark = reader_store_get_setting("dark", 0) ? 1 : 0;
+    // Keep the old NVS key and the original 0/1 palette IDs.
+    s_state.theme = reader_store_get_setting("dark", READER_PAPER);
+    if (s_state.theme >= READER_THEME_COUNT) s_state.theme = READER_PAPER;
     s_state.immersive = reader_store_get_setting("immerse", 0) ? 1 : 0;
     refresh_book_list();
 
@@ -1782,9 +1784,9 @@ esp_err_t reader_app_init(bsp_btn_cb_t key_cb)
     bsp_display_backlight((uint8_t)s_state.backlight);
     s_ready = true;
     s_last_activity_ms = now_ms();
-    ESP_LOGI(TAG, "阅读器就绪：%d 本书，字号 %d px，亮度 %d%%，深色 %d，沉浸 %d",
+    ESP_LOGI(TAG, "阅读器就绪：%d 本书，字号 %d px，亮度 %d%%，主题 %d，沉浸 %d",
              s_state.book_count, s_state.font_size, s_state.backlight,
-             s_state.dark, s_state.immersive);
+             s_state.theme, s_state.immersive);
     return ESP_OK;
 }
 
