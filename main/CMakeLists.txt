@@ -11,6 +11,8 @@ idf_component_register(
          "reader_bookmark.c"
          "reader_store.c"
          "reader_zdx.c"
+         "reader_preindex.c"
+         "reader_records.c"
          "reader_transfer.c"
          "reader_fonts.c"
          "reader_fallback.c"

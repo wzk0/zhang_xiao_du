@@ -17,6 +17,10 @@
 // This is the budget the assertions in reader_layout.c enforce. The body is
 // 204 px wide (240 minus two 16 px margins plus the trailing punctation slack
 // counted by READER_LAYOUT_INSET).
+// Shared with the offline WebAssembly paginator and persisted page maps.
+#define READER_PAGE_WINDOW 1024u
+#define READER_LAYOUT_KEY(size, immersive) (0x20000u | ((uint32_t)(size) << 1) | !!(immersive))
+
 #define READER_LAYOUT_BODY_W   204
 #define READER_LAYOUT_BODY_H   188
 

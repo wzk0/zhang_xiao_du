@@ -7,26 +7,24 @@
 // that walk and nothing else: it never touches ESP-IDF, LVGL or the file
 // system, so the arithmetic is covered by host tests.
 //
-// One anchor is stored per READER_PAGEMAP_GROUP pages. That is enough for every
-// feature that needs pages:
-//   * total page count      — counted, exact;
-//   * "which page am I on"  — binary search + at most GROUP-1 page steps;
-//   * "jump to page N"      — the same, so the TOC page list is O(GROUP) work.
-// Ten pages per anchor is also exactly the TOC page-tab step, so no second
-// index is needed.
+// Group numbers always cover the entire book. If the anchor array fills,
+// double its stride and retain even entries. Seek from the closest retained
+// anchor, then step through the remaining pages with the normal paginator.
 #pragma once
 
 #include <stdint.h>
 
-// Pages per stored anchor, and the step of the TOC page tab ("1—10页").
+// Base anchor interval. The TOC display percentage is independent of storage.
 #define READER_PAGEMAP_GROUP 10u
+#define READER_PAGEMAP_BUDGET 2048u
 
 typedef struct {
-    uint32_t *anchors;   // caller-owned array: byte offset of page (i*GROUP + 1)
+    uint32_t *anchors;   // caller-owned array: page (i*stride*GROUP + 1)
     uint32_t capacity;   // anchors the array can hold
-    uint32_t groups;     // anchors actually stored
+    uint32_t groups;     // logical groups of ten pages
+    uint32_t stride;     // groups between stored anchors
     uint32_t pages;      // total pages in the book (exact, even when truncated)
-    uint8_t truncated;   // ran out of anchor slots; late pages are not indexed
+    uint8_t truncated;   // no anchor storage available
 } reader_pagemap_t;
 
 // Advance one page: `offset` is where a page starts, `*next` receives where the
@@ -41,8 +39,19 @@ typedef void (*reader_pagemap_progress_fn)(void *ctx, uint32_t done, uint32_t to
 // count is then collected).
 void reader_pagemap_init(reader_pagemap_t *map, uint32_t *anchors, uint32_t capacity);
 
-// Walk the whole book once. Always fills `pages`; fills `anchors`/`groups` when
-// the array is big enough, otherwise sets `truncated`.
+static inline uint32_t reader_anchor_stride(uint32_t groups, uint32_t capacity)
+{
+    uint32_t stride = 1;
+    while (capacity && (uint64_t)capacity * stride < groups) stride *= 2;
+    return stride;
+}
+
+static inline uint32_t reader_anchor_count(const reader_pagemap_t *map)
+{
+    return map->groups ? 1 + (map->groups - 1) / map->stride : 0;
+}
+
+// Walk once, compacting anchors in place when necessary.
 void reader_pagemap_build(reader_pagemap_t *map, reader_pagemap_next_fn next, void *ctx,
                           uint32_t book_size, reader_pagemap_progress_fn progress,
                           void *progress_ctx);

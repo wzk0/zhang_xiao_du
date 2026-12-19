@@ -101,16 +101,16 @@ void reader_ui_render_reader(const char *title, const char *chapter,
     g_rendered = READER_SCREEN_READER;
 }
 void reader_ui_render_toc(const reader_book_index_t *index, int mark_count,
-                          const char *const *mark_titles, int page_groups,
+                          const char *const *mark_titles, int range_percent,
                           int page_count, int mode, int focus, int selected,
                           const char *battery)
 {
     (void)index; (void)mode; (void)focus; (void)selected; (void)battery;
     g_rendered = READER_SCREEN_TOC;
     g_last_mark_count = mark_count;
-    g_last_page_groups = page_groups;
+    g_last_page_groups = reader_range_count(page_count, range_percent);
     g_last_page_count = page_count;
-    for (int i = 0; i < READER_BOOKMARK_MAX; ++i) {
+    for (int i = 0; i < READER_ROWS; ++i) {
         if (mark_titles && mark_titles[i]) {
             snprintf(g_last_mark_titles[i], READER_BOOKMARK_TITLE_SIZE, "%s",
                      mark_titles[i]);
@@ -121,10 +121,11 @@ void reader_ui_render_toc(const reader_book_index_t *index, int mark_count,
 }
 void reader_ui_render_settings(int selected, int font_size, int backlight,
                                int auto_seconds, int idle_seconds, reader_theme_t theme,
-                               int immersive, const char *battery)
+                               int immersive, int range_percent, const char *battery)
 {
     (void)selected; (void)font_size; (void)backlight; (void)idle_seconds;
     (void)theme; (void)immersive; (void)battery;
+    (void)range_percent;
     g_settings_auto_seconds = auto_seconds;
     g_rendered = READER_SCREEN_SETTINGS;
 }
@@ -132,6 +133,11 @@ void reader_ui_render_backlight_picker(int backlight, const char *battery)
 {
     (void)backlight; (void)battery;
     g_rendered = READER_SCREEN_BACKLIGHT;
+}
+void reader_ui_render_range_picker(int percent, const char *battery)
+{
+    (void)percent; (void)battery;
+    g_rendered = READER_SCREEN_PAGE_RANGE;
 }
 void reader_ui_render_autopage_picker(int auto_seconds, const char *battery)
 {
@@ -211,7 +217,7 @@ static const char *const UPLOAD_TEXT =
     "船过桥洞时，水声忽然变得很轻。"
     "岸上有人叫他的名字，他没有回头。\n";
 static const char *const UPLOAD_ID = "novel.txt";
-static int g_has_upload;
+static int g_has_upload, g_extra_books;
 // Mirrors the NVS "hidden" byte in reader_store.c: bit i hides sample i.
 static uint8_t g_hidden_builtins;
 
@@ -247,8 +253,15 @@ static uint8_t *setting_slot(const char *key)
     return &g_settings[h % sizeof(g_settings)];
 }
 
-int reader_store_list(reader_book_info_t *out, int max)
+int reader_store_window(reader_book_info_t *out, int first, int max)
 {
+    if (g_extra_books) {
+        for (int i = 0; i < max && first + i < g_extra_books; ++i) {
+            snprintf(out[i].id, sizeof(out[i].id), "book%d.zdx", first+i);
+            snprintf(out[i].title, sizeof(out[i].title), "Book %d", first+i);
+        }
+        return g_extra_books;
+    }
     int n = 0;
     for (int i = 0; i < g_builtin_book_count && n < max; ++i) {
         if (i > 0 && i < 8 && (g_hidden_builtins & (1u << i))) continue;
@@ -324,7 +337,7 @@ esp_err_t reader_store_build_index(const char *id, reader_book_index_t *out,
     memset(out, 0, sizeof(*out));
     char chunk[256], line[192];
     size_t line_len = 0, line_start = 0, absolute = 0;
-    while (out->count < READER_MAX_CHAPTERS) {
+    while (out->count < 64) {
         int n = reader_store_read(id, absolute, chunk, sizeof(chunk));
         if (n <= 0) break;
         for (int i = 0; i < n; ++i) {
@@ -337,13 +350,7 @@ esp_err_t reader_store_build_index(const char *id, reader_book_index_t *out,
             }
             if (c == '\n' || c == '\r') {
                 if (line_len > 0 && reader_chapter_match(line, line_len)) {
-                    out->items[out->count].offset = line_start;
-                    size_t k = 0;
-                    while (k < line_len && k + 1 < sizeof(out->items[0].title)) {
-                        out->items[out->count].title[k] = line[k]; ++k;
-                    }
-                    out->items[out->count].title[k] = '\0';
-                    ++out->count;
+                    if (out->count < 64) out->positions[out->count++] = line_start;
                 }
                 line_len = 0;
                 line_start = pos + 1;
@@ -354,9 +361,7 @@ esp_err_t reader_store_build_index(const char *id, reader_book_index_t *out,
         absolute += (size_t)n;
         if ((size_t)n < sizeof(chunk) && line_len > 0 &&
             reader_chapter_match(line, line_len)) {
-            out->items[out->count].offset = line_start;
-            out->items[out->count].title[0] = '\0';
-            ++out->count;
+            if (out->count < 64) out->positions[out->count++] = line_start;
         }
     }
     if (out->count == 0) {
@@ -365,6 +370,19 @@ esp_err_t reader_store_build_index(const char *id, reader_book_index_t *out,
         out->count = 1;
     }
     return ESP_OK;
+}
+
+int reader_store_chapter(const char *id, const reader_book_index_t *idx, int i,
+                         uint32_t *offset, char *title)
+{
+    if (i < 0 || i >= idx->count) return 0;
+    *offset = idx->positions[i];
+    if (title) {
+        int n = reader_store_read(id, *offset, title, READER_TITLE_VIEW - 1);
+        title[n > 0 ? n : 0] = 0;
+        title[strcspn(title, "\r\n")] = 0;
+    }
+    return 1;
 }
 
 static uint32_t g_cached_history[READER_PAGE_HISTORY_MAX];
@@ -401,23 +419,24 @@ bool reader_store_has_progress(const char *id)
     // this to exercise the first-open title card.
     return g_force_first_open ? false : true;
 }
-uint32_t reader_store_get_offset(const char *id, uint16_t *chapter_out)
+uint32_t reader_store_get_offset(const char *id)
 {
     reader_progress_entry_t e;
-    if (chapter_out) *chapter_out = 0;
+
     if (reader_progress_find(&g_progress, reader_book_id(id), &e)) {
-        if (chapter_out) *chapter_out = e.chapter;
+
         return e.offset;
     }
     return 0;
 }
-void reader_store_set_offset(const char *id, uint32_t offset, uint16_t chapter)
+int reader_store_set_offset(const char *id, uint32_t offset)
 {
     reader_progress_entry_t e = {
         .book_id = reader_book_id(id), .offset = offset,
-        .chapter = chapter, .flags = 0
+        .chapter = 0, .flags = 0
     };
     reader_progress_set(&g_progress, &e);
+    return 0;
 }
 uint8_t reader_store_get_setting(const char *key, uint8_t fallback)
 {
@@ -429,25 +448,28 @@ void reader_store_set_setting(const char *key, uint8_t value)
     *setting_slot(key) = value;
 }
 
-int reader_store_bookmark_list(uint32_t book_id, reader_bookmark_entry_t *out,
-                               int max)
+int reader_store_marks(const char *id, int first, uint32_t *out, int size)
 {
-    return reader_bookmark_list(&g_bookmarks, book_id, out, max);
+    reader_bookmark_entry_t entries[READER_BOOKMARK_MAX];
+    int n = reader_bookmark_list(&g_bookmarks, reader_book_id(id), entries, READER_BOOKMARK_MAX);
+    for (int i = 0; i < size && i + first < n; ++i) out[i] = entries[first+i].offset;
+    return n;
 }
-int reader_store_bookmark_toggle(uint32_t book_id, uint32_t offset,
-                                 uint16_t chapter)
+int reader_store_bookmark_toggle(const char *id, uint32_t offset)
 {
+    uint32_t book_id = reader_book_id(id);
     if (reader_bookmark_find(&g_bookmarks, book_id, offset) >= 0) {
         reader_bookmark_remove(&g_bookmarks, book_id, offset);
         return 0;
     }
     reader_bookmark_entry_t e = {
-        .book_id = book_id, .offset = offset, .chapter = chapter, .flags = 0
+        .book_id = book_id, .offset = offset, .chapter = 0, .flags = 0
     };
     return reader_bookmark_add(&g_bookmarks, &e) > 0 ? 1 : 0;
 }
-int reader_store_bookmark_remove(uint32_t book_id, uint32_t offset)
+int reader_store_bookmark_remove(const char *id, uint32_t offset)
 {
+    uint32_t book_id = reader_book_id(id);
     return reader_bookmark_remove(&g_bookmarks, book_id, offset);
 }
 int reader_store_bookmark_excerpt(const char *id, uint32_t offset,
@@ -803,6 +825,20 @@ static void test_bookmark_excerpt_and_delete(void)
 
 // Shelf rows: 0..count-1 = books, count = pinned 设置. 接收新书 now lives at
 // the TOP of settings and returns to settings when the hotspot is closed.
+static void test_large_shelf(void)
+{
+    g_extra_books = 101;
+    reset_fixture();
+    CHECK(s_state.book_count == 101);
+    tap(BSP_BTN_UP);
+    tap(BSP_BTN_UP);
+    CHECK(s_state.selected == 100 && s_state.shelf_first == 97);
+    hold(BSP_BTN_UP);
+    CHECK(s_state.screen == READER_SCREEN_CONFIRM);
+    CHECK(!strcmp(s_state.confirm_id, "book100.zdx"));
+    g_extra_books = 0;
+}
+
 static void test_pinned_action_rows(void)
 {
     reset_fixture();
@@ -832,9 +868,26 @@ static void test_pinned_action_rows(void)
     hold(BSP_BTN_OK);
     CHECK(s_state.screen == READER_SCREEN_SETTINGS);
 
-    // Settings has 8 rows; the last one is the storage sub-page.
+    // The penultimate setting opens the percentage picker.
     for (int i = 0; i < 7; ++i) tap(BSP_BTN_DOWN);
     CHECK(s_state.setting_selected == 7);
+    tap(BSP_BTN_OK);
+    CHECK(g_rendered == READER_SCREEN_PAGE_RANGE && s_state.range_percent == 10);
+    tap(BSP_BTN_UP);
+    CHECK(s_state.range_percent == 11 && *setting_slot("range") == 0);
+    s_state.range_percent = 100;
+    tap(BSP_BTN_UP);
+    CHECK(s_state.range_percent == 1);
+    tap(BSP_BTN_DOWN);
+    CHECK(s_state.range_percent == 100);
+    hold(BSP_BTN_DOWN);
+    scroll_tick();
+    key(BSP_BTN_DOWN, BSP_BTN_RELEASE);
+    CHECK(s_state.range_percent == 98);
+    hold(BSP_BTN_OK);
+    CHECK(*setting_slot("range") == 98 && g_rendered == READER_SCREEN_SETTINGS);
+    tap(BSP_BTN_DOWN);
+    CHECK(s_state.setting_selected == 8);
     tap(BSP_BTN_OK);
     CHECK(s_state.screen == READER_SCREEN_STORAGE);
     CHECK(g_rendered == READER_SCREEN_STORAGE);
@@ -962,7 +1015,7 @@ static void test_shelf_ui_contract(void)
     CHECK(strstr(src, "footer(scr, \"上/下 选择 长按删除\", \"确定 打开\")") != NULL);
     CHECK(strstr(src, "footer3(") == NULL);                   // back to two chips
     CHECK(strstr(src, "%d 本书 · 长按上/下删除") == NULL);      // no header hint
-    CHECK(strstr(src, "enum { SETTING_ROWS = 8 };") != NULL);
+    CHECK(strstr(src, "enum { SETTING_ROWS = READER_SETTING_ROWS };") != NULL);
     CHECK(strstr(src, "\"接收新书\", \"正文字号\", \"屏幕亮度\",") != NULL);
     CHECK(strstr(src, "header(scr, \"存储空间\", NULL, battery)") != NULL);
     CHECK(strstr(src, "header(scr, \"存储空间\", \"书籍分区\"") == NULL);
@@ -1087,22 +1140,22 @@ static void test_page_numbers_and_page_tab(void)
     CHECK(s_state.toc_mode == 1);
     tap(BSP_BTN_DOWN);
     CHECK(s_state.toc_mode == 2);
-    CHECK(g_last_page_groups == (int)s_state.pagemap.groups);
+    CHECK(g_last_page_groups == reader_range_count(s_state.pagemap.pages, 10));
     CHECK(g_last_page_count == (int)s_state.pagemap.pages);
 
     // Entering the list lands on the range that contains the current page.
     tap(BSP_BTN_OK);
     CHECK(s_state.toc_focus == 1);
     CHECK(s_state.toc_selected ==
-          (int)((s_state.page_no - 1) / READER_PAGEMAP_GROUP));
-    int last_group = (int)s_state.pagemap.groups - 1;
+          reader_range_for_page(s_state.pagemap.pages, 10, s_state.page_no));
+    int last_group = g_last_page_groups - 1;
     // The contextual selection may already be the last range; walk down until
     // the cursor is on it rather than assuming it started at row 0.
     while (s_state.toc_selected < last_group) tap(BSP_BTN_DOWN);
     CHECK(s_state.toc_selected == last_group);
     tap(BSP_BTN_OK);
     CHECK(s_state.screen == READER_SCREEN_READER);
-    CHECK(s_state.page_no == (uint32_t)last_group * READER_PAGEMAP_GROUP + 1);
+    CHECK(s_state.page_no == (uint32_t)reader_range_end(s_state.pagemap.pages, 10, last_group) + 1);
 
     // Font picker steps wrap too: 20 px -> 12 px on one UP.
     s_state.screen = READER_SCREEN_FONT_PICKER;
@@ -1114,7 +1167,7 @@ static void test_page_numbers_and_page_tab(void)
     // Holding UP keeps stepping until the key is released.
     hold(BSP_BTN_UP);
     int held = reader_layout_font_index(s_state.font_size);
-    scroll_tick(NULL);
+    scroll_tick();
     CHECK(reader_layout_font_index(s_state.font_size) != held ||
           READER_FONT_SIZE_COUNT == 1);
     key(BSP_BTN_UP, BSP_BTN_RELEASE);
@@ -1193,7 +1246,7 @@ static void test_toc_tabs_open_on_current_position(void)
     CHECK(s_state.toc_mode == 2);
     tap(BSP_BTN_OK);
     CHECK(s_state.toc_selected ==
-          (int)((s_state.page_no - 1) / READER_PAGEMAP_GROUP));
+          reader_range_for_page(s_state.pagemap.pages, 10, s_state.page_no));
 
     // --- chapter tab -------------------------------------------------------
     hold(BSP_BTN_OK);                 // list -> tab row
@@ -1224,11 +1277,11 @@ static void test_toc_tabs_open_on_current_position(void)
     s_state.toc_selected = 0;
     hold(BSP_BTN_DOWN);               // starts the hold: one immediate step
     CHECK(s_state.toc_selected == 0 + 1);
-    scroll_tick(NULL);                // the LVGL timer keeps stepping
-    scroll_tick(NULL);
+    scroll_tick();                // input timeout keeps stepping
+    scroll_tick();
     CHECK(s_state.toc_selected == 3);
     key(BSP_BTN_DOWN, BSP_BTN_RELEASE);
-    scroll_tick(NULL);                // released: no further movement
+    scroll_tick();                // released: no further movement
     CHECK(s_state.toc_selected == 3);
 
     // Long UP/DOWN in the bookmark list is still the delete gesture, not scroll.
@@ -1282,13 +1335,13 @@ static void test_ruler_settings_and_auto_page(void)
     CHECK(reader_backlight_step_index(s_state.backlight) == before - 1);
     hold(BSP_BTN_UP);                       // hold sweeps up, wrapping the ladder
     int swept = reader_backlight_step_index(s_state.backlight);
-    scroll_tick(NULL);
-    scroll_tick(NULL);
+    scroll_tick();
+    scroll_tick();
     CHECK(reader_backlight_step_index(s_state.backlight) ==
           wrap_index(swept + 2, READER_BACKLIGHT_STEPS));
     key(BSP_BTN_UP, BSP_BTN_RELEASE);       // release stops the sweep
     int stopped = reader_backlight_step_index(s_state.backlight);
-    scroll_tick(NULL);
+    scroll_tick();
     CHECK(reader_backlight_step_index(s_state.backlight) == stopped);
     // Stepping down from the 5 % floor wraps to the top instead of stopping.
     s_state.backlight = 5;
@@ -1330,7 +1383,7 @@ static void test_ruler_settings_and_auto_page(void)
     tap(BSP_BTN_OK);
     CHECK(s_state.theme == READER_PAPER);
     tap(BSP_BTN_DOWN);
-    tap(BSP_BTN_DOWN);                      // row 7 = 存储空间
+    tap(BSP_BTN_DOWN);                      // row 7 = 页码分组
     CHECK(s_state.setting_selected == 7);
     hold(BSP_BTN_OK);                       // long OK leaves settings for the shelf
     CHECK(s_state.screen == READER_SCREEN_LIBRARY);
@@ -1364,10 +1417,30 @@ int main(void)
     test_no_nested_pagination_windows();
     test_all_builtin_books_readable();
     test_bookmark_excerpt_and_delete();
+    test_large_shelf();
     test_pinned_action_rows();
     test_deletable_builtin_samples();
     test_delete_confirmation_cancel();
     test_shelf_ui_contract();
+    for (int pages = 1; pages <= 137; ++pages) {
+        for (int percent = 1; percent <= 100; ++percent) {
+            int count = reader_range_count(pages, percent);
+            int prev = 0;
+            for (int i = 0; i < count; ++i) {
+                int end = reader_range_end(pages, percent, i + 1);
+                CHECK(end > prev && end <= pages);
+                CHECK(reader_range_for_page(pages, percent, prev + 1) == i);
+                CHECK(reader_range_for_page(pages, percent, end) == i);
+                prev = end;
+            }
+            CHECK(prev == pages);
+        }
+    }
+    CHECK(reader_range_count(100, 10) == 10);
+    CHECK(reader_range_end(100, 10, 1) == 10);
+    CHECK(reader_range_end(100, 10, 2) == 20);
+    CHECK(reader_range_end(100, 30, 4) == 100);
+    CHECK(reader_range_end(10000000, 1, 99) == 9900000);
     test_page_numbers_and_page_tab();
     test_toc_tabs_open_on_current_position();
     test_ruler_settings_and_auto_page();

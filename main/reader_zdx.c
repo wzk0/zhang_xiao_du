@@ -116,6 +116,15 @@ static int open_prepared(reader_zdx_t *z)
     z->original_size = original;
     z->text_chars = rd_u32(h + 20);
     z->data_start = (uint32_t)table_end;
+    if (memcmp(h + 24, "ZXI1", 4) == 0) {
+        uint32_t offset = rd_u32(h + 28);
+        unsigned char entry[8];
+        if (offset < (uint32_t)size && src_seek(z, (long)table_end - 8) == 0 &&
+            src_read(z, entry, 8) == 8 &&
+            (uint64_t)rd_u32(entry) + rd_u32(entry + 4) == offset && offset >= table_end) {
+            z->index_start = offset;
+        }
+    }
     z->file_size = size;
     return 0;
 }

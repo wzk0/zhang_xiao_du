@@ -103,9 +103,25 @@ run_static_checks() {
         tests/test_reader_storage.c main/reader_storage.c \
         -o "${test_dir}/test_reader_storage"
     "${test_dir}/test_reader_storage"
+    "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Imain -Icomponents/uzlib \
+        tests/test_reader_records.c main/reader_records.c components/uzlib/crc32.c \
+        -o "${test_dir}/records"
+    "${test_dir}/records" "${test_dir}/offsets"
     # zdx decoder: the exact C the firmware uses, decoded against fixtures
     # produced by tools/zdx_codec.py (same raw-deflate settings as pako).
     PYTHONDONTWRITEBYTECODE=1 python3 tests/test_reader_zdx.py
+    # The ESP-IDF container need not have Node. On development hosts compare
+    # the actual embedded module and ZDX records to native pagination.
+    if command -v node >/dev/null && node -e 'process.exit(Number(process.versions.node.split(".")[0]) < 18 ? 1 : 0)'; then
+        "${CC:-cc}" -std=c11 -O2 -Wall -Wextra -Werror -Imain -Icomponents/uzlib \
+            tests/test_reader_preindex.c main/reader_preindex.c main/reader_layout.c \
+            main/reader_pagemap.c main/reader_text.c main/reader_zdx.c \
+            components/uzlib/{tinflate,crc32,adler32}.c -o "${test_dir}/preindex"
+        node tests/test_web_index.js "${test_dir}/indexed" "${test_dir}/damaged" "${test_dir}/native-toc"
+        "${test_dir}/preindex" "${test_dir}/indexed"
+        "${test_dir}/preindex" "${test_dir}/damaged" bad
+        "${test_dir}/preindex" "${test_dir}/native-toc" epub
+    fi
     # Whole state machine under in-memory stubs: navigation, finished-book
     # back-step (the stack-overflow reboot regression), bookmark labels and
     # the long-press delete / storage flows.
@@ -126,6 +142,7 @@ run_static_checks() {
     "${test_dir}/test_reader_fallback"
     PYTHONDONTWRITEBYTECODE=1 python3 tests/test_reader_font_coverage.py
     PYTHONDONTWRITEBYTECODE=1 python3 tools/gen_reader_font.py --check
+    PYTHONDONTWRITEBYTECODE=1 python3 tools/gen_web_index.py --check
     PYTHONDONTWRITEBYTECODE=1 python3 tools/gen_builtin_books.py --check
     PYTHONDONTWRITEBYTECODE=1 python3 tests/test_battery_profile.py
     PYTHONDONTWRITEBYTECODE=1 python3 tests/test_deep_sleep_contract.py

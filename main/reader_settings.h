@@ -18,3 +18,11 @@ int reader_backlight_step_index(int percent);    // nearest ladder position
 #define READER_AUTOPAGE_OPTIONS 8
 int reader_autopage_option(int index);           // clamped to the table
 int reader_autopage_index(int seconds);          // nearest table position
+
+#define READER_SETTING_ROWS 9
+#define READER_RANGE_DEFAULT 10
+int reader_range_percent(int value);
+int reader_range_count(int pages, int percent);
+// Inclusive last page after n ranges. Zero ranges end before page one.
+int reader_range_end(int pages, int percent, int n);
+int reader_range_for_page(int pages, int percent, int page);

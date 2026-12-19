@@ -119,7 +119,10 @@ void reader_storage_clean_title(const char *file_name, char *out, size_t out_siz
                      !strcmp(file_name + len - 4, ".zdx"))) {
         len -= 4;
     }
-    if (len >= out_size) len = out_size - 1;
+    if (len >= out_size) {
+        len = out_size - 1;
+        while (len && ((unsigned char)file_name[len] & 0xc0) == 0x80) --len;
+    }
     memcpy(out, file_name, len);
     out[len] = '\0';
 }
@@ -152,7 +155,10 @@ void reader_storage_display_title(const char *file_name, char *out, size_t out_s
         }
     }
     if (len == 0) len = 4;  // a bare "~xxxxxxxx.zdx" still needs a label
-    if (len >= out_size) len = out_size - 1;
+    if (len >= out_size) {
+        len = out_size - 1;
+        while (len && ((unsigned char)file_name[len] & 0xc0) == 0x80) --len;
+    }
     memcpy(out, file_name, len);
     out[len] = '\0';
 }

@@ -29,7 +29,7 @@
 static const char *TAG = "reader_app";
 
 #define INPUT_QUEUE_DEPTH 12
-#define PAGE_WINDOW_SIZE  1024
+#define PAGE_WINDOW_SIZE  READER_PAGE_WINDOW
 // An immersive page can hold roughly 50% more lines than a normal one. The
 // upper bound is derived and asserted per font size in reader_layout.c, so a
 // full page of Hanzi can never be silently truncated by the paginator.
@@ -45,10 +45,8 @@ static const char *TAG = "reader_app";
 #define LONG_IGNORE_MS    400
 #define BATTERY_TICKS     30
 #define PERSIST_EVERY     5
-// Anchors kept for the page map: 8 KiB of heap covers 20,480 pages, which is
-// far beyond any book that fits the books partition. Past that the page COUNT
-// stays exact and only the page-index lookups stop, which the log records.
-#define PAGEMAP_ANCHOR_BUDGET 2048u
+// Up to 8 KiB. Sparse anchors preserve all jump targets on long books.
+#define PAGEMAP_ANCHOR_BUDGET READER_PAGEMAP_BUDGET
 
 _Static_assert(PAGE_WINDOW_SIZE >= READER_LAYOUT_MAX_PAGE_BYTES,
                "one full page must fit inside a single read window");
@@ -60,7 +58,8 @@ typedef struct {
 
 typedef struct {
     int screen;
-    reader_book_info_t books[READER_MAX_BOOKS];
+    reader_book_info_t books[READER_ROWS];
+    int shelf_first, chapter_first;
     int book_count;
     int selected;
 
@@ -74,8 +73,7 @@ typedef struct {
     // Flash footprint of the compressed book file — shown on the title card
     // so it matches the shelf's "内置示例 · X KB" footprint display.
     uint32_t book_flash_size;
-    // Non-whitespace code points, filled by reader_store_build_index() in the
-    // same streaming pass that finds chapters; feeds the title-card subtitle.
+    // From the uploaded index or the local scan, shown on the title card.
     size_t book_chars;
     uint32_t page_offset;
     uint32_t next_offset;
@@ -93,6 +91,7 @@ typedef struct {
     // Auto page-turn interval in seconds; 0 = off. Persisted, and the reading
     // session's live on/off state lives in s_auto_mode.
     int auto_seconds;
+    int range_percent;
     int idle_seconds;
     reader_theme_t theme;
     int immersive;
@@ -100,12 +99,15 @@ typedef struct {
 
     int toc_mode;    // 0 = chapter list, 1 = bookmark list
     int toc_focus;   // 0 = tab row, 1 = list
-    reader_bookmark_entry_t bookmarks[READER_BOOKMARK_MAX];
+    uint32_t bookmarks[READER_ROWS];
+    int mark_first;
+    char chapter_name[READER_TITLE_VIEW];
+    uint32_t chapter_low, chapter_high;
     int bookmark_count;
     // Labels are generated at load time from the book text AT each bookmark,
     // so two marks in the same chapter no longer look identical.
-    char bookmark_titles[READER_BOOKMARK_MAX][READER_BOOKMARK_TITLE_SIZE];
-    const char *bookmark_title_ptrs[READER_BOOKMARK_MAX];
+    char bookmark_titles[READER_ROWS][READER_BOOKMARK_TITLE_SIZE];
+    const char *bookmark_title_ptrs[READER_ROWS];
 
     // Delete confirmation: a long press only fills this snapshot and opens
     // READER_SCREEN_CONFIRM; the actual store mutation happens on the second,
@@ -118,11 +120,11 @@ typedef struct {
     // Hotspot page returns to the screen it was opened from (settings or shelf).
     int transfer_from;
 
-    // Page map: total page count plus one byte anchor every
-    // READER_PAGEMAP_GROUP pages. Rebuilt whenever the line geometry changes
-    // and freed when no book is open.
+    // Page count and adaptive anchors for the active layout.
     reader_pagemap_t pagemap;
     uint32_t *pagemap_anchors;
+    uint32_t anchor_capacity;
+    uint32_t fallback_anchors[128];
 } reader_app_state_t;
 
 static reader_app_state_t s_state;
@@ -138,7 +140,6 @@ static TaskHandle_t s_task;
 static lv_timer_t *s_tick_timer;
 // Fast scrolling for the long TOC lists. Holding UP/DOWN starts it; releasing
 // the key (or any other key event) stops it.
-static lv_timer_t *s_scroll_timer;
 static int s_scroll_dir;
 static bool s_ready;
 static volatile uint32_t s_last_activity_ms;
@@ -231,6 +232,29 @@ static void show_loading_progress(const char *phase, size_t done, size_t total);
 static void update_page_number(void);
 static uint32_t history_layout_key(void);
 
+static void set_hint(const char *text);
+static uint32_t chapter_start_offset(int chapter);
+
+static void locate_chapter(void)
+{
+    uint32_t pos = s_state.page_offset;
+    if (pos >= s_state.chapter_low && pos < s_state.chapter_high) return;
+    int lo = 0, hi = s_state.index.count;
+    while (lo < hi) {
+        int mid = lo + (hi - lo) / 2;
+        if (chapter_start_offset(mid) <= pos) lo = mid + 1;
+        else hi = mid;
+    }
+    int i = lo ? lo - 1 : 0;
+    s_state.chapter = i;
+    s_state.chapter_name[0] = 0;
+    uint32_t start = 0;
+    if (s_state.index.count)
+        reader_store_chapter(s_state.current_id, &s_state.index, i, &start, s_state.chapter_name);
+    s_state.chapter_low = i ? start : 0;
+    s_state.chapter_high = i + 1 < s_state.index.count ? chapter_start_offset(i + 1) : UINT32_MAX;
+}
+
 static void prepare_page(void)
 {
     char window[PAGE_WINDOW_SIZE];
@@ -254,11 +278,7 @@ static void prepare_page(void)
         s_state.next_offset = s_state.book_size;
     }
 
-    int best = 0;
-    for (int i = 0; i < s_state.index.count; ++i) {
-        if (s_state.index.items[i].offset <= s_state.page_offset) best = i;
-    }
-    s_state.chapter = best;
+    locate_chapter();
     update_page_number();
 }
 
@@ -304,7 +324,8 @@ static void pagemap_progress_cb(void *ctx, uint32_t done, uint32_t total)
 
 static void pagemap_free(void)
 {
-    free(s_state.pagemap_anchors);
+    if (s_state.pagemap_anchors != s_state.fallback_anchors) free(s_state.pagemap_anchors);
+    s_state.anchor_capacity = 0;
     s_state.pagemap_anchors = NULL;
     reader_pagemap_init(&s_state.pagemap, NULL, 0);
     s_state.page_no = 0;
@@ -320,13 +341,19 @@ static void pagemap_rebuild(const char *phase)
         return;
     }
     if (!s_state.pagemap_anchors) {
-        s_state.pagemap_anchors = malloc(PAGEMAP_ANCHOR_BUDGET * sizeof(uint32_t));
-        if (!s_state.pagemap_anchors) {
-            ESP_LOGW(TAG, "页数索引分配失败，页脚只显示百分比");
+        // Fragmented heap after hotspot use must not disable navigation.
+        uint32_t capacity = PAGEMAP_ANCHOR_BUDGET;
+        const uint32_t minimum = sizeof(s_state.fallback_anchors) / sizeof(uint32_t);
+        while (capacity > minimum) {
+            s_state.pagemap_anchors = malloc(capacity * sizeof(uint32_t));
+            if (s_state.pagemap_anchors) break;
+            capacity /= 2;
         }
+        if (!s_state.pagemap_anchors) s_state.pagemap_anchors = s_state.fallback_anchors;
+        s_state.anchor_capacity = capacity;
     }
     reader_pagemap_init(&s_state.pagemap, s_state.pagemap_anchors,
-                        s_state.pagemap_anchors ? PAGEMAP_ANCHOR_BUDGET : 0);
+                        s_state.anchor_capacity);
     // Pages depend only on the pagination geometry, so an unchanged font size
     // and mode reuse the previous result instead of re-reading the whole book.
     // That is the difference between "opens at once" and "spins for a second".
@@ -341,10 +368,6 @@ static void pagemap_rebuild(const char *phase)
     s_pagemap_steps = 0;
     reader_pagemap_build(&s_state.pagemap, page_next_cb, NULL, s_state.book_size,
                          pagemap_progress_cb, (void *)phase);
-    if (s_state.pagemap_anchors && s_state.pagemap.truncated) {
-        ESP_LOGW(TAG, "页数索引已满（%u 页之后只计页数，不再支持按页跳转）",
-                 (unsigned)(s_state.pagemap.groups * READER_PAGEMAP_GROUP));
-    }
     s_state.page_no = reader_pagemap_page_at(&s_state.pagemap, page_next_cb, NULL,
                                              s_state.page_offset);
     // Cache it for the next open. Built-in books have no writable id, so the
@@ -372,7 +395,7 @@ static void update_page_number(void)
 // numbers and bookmarks computed with the old rules.
 static uint32_t history_layout_key(void)
 {
-    return 0x20000u | ((uint32_t)s_state.font_size << 1) | (s_state.immersive != 0);
+    return READER_LAYOUT_KEY(s_state.font_size, s_state.immersive);
 }
 
 static void save_resume_history(void)
@@ -383,16 +406,16 @@ static void save_resume_history(void)
 
 static void persist_progress(void)
 {
-    reader_store_set_offset(s_state.current_id, s_state.page_offset,
-                            (uint16_t)s_state.chapter);
+    if (reader_store_set_offset(s_state.current_id, s_state.page_offset) < 0) {
+        set_hint("保存失败");
+        return;
+    }
     s_unpersisted_pages = 0;
 }
 
 static const char *chapter_title(void)
 {
-    int i = s_state.chapter;
-    if (i < 0 || i >= s_state.index.count) return "";
-    return s_state.index.items[i].title;
+    return s_state.chapter_name;
 }
 
 // The fuel gauge is optional hardware. Prefer its SOC register; while a cold
@@ -489,7 +512,7 @@ static void render_screen_locked(void)
     case READER_SCREEN_TOC:
         reader_ui_render_toc(&s_state.index, s_state.bookmark_count,
                              s_state.bookmark_title_ptrs,
-                             (int)s_state.pagemap.groups, (int)s_state.pagemap.pages,
+                             s_state.range_percent, (int)s_state.pagemap.pages,
                              s_state.toc_mode, s_state.toc_focus,
                              s_state.toc_selected, battery);
         break;
@@ -497,13 +520,16 @@ static void render_screen_locked(void)
         reader_ui_render_settings(s_state.setting_selected, s_state.font_size,
                                   s_state.backlight, s_state.auto_seconds,
                                   s_state.idle_seconds, s_state.theme,
-                                  s_state.immersive, battery);
+                                  s_state.immersive, s_state.range_percent, battery);
         break;
     case READER_SCREEN_FONT_PICKER:
         reader_ui_render_font_picker(s_state.font_size, battery);
         break;
     case READER_SCREEN_BACKLIGHT:
         reader_ui_render_backlight_picker(s_state.backlight, battery);
+        break;
+    case READER_SCREEN_PAGE_RANGE:
+        reader_ui_render_range_picker(s_state.range_percent, battery);
         break;
     case READER_SCREEN_AUTOPAGE:
         reader_ui_render_autopage_picker(s_state.auto_seconds, battery);
@@ -539,8 +565,56 @@ static void render_screen_locked(void)
     }
 }
 
+static void prepare_rows(void)
+{
+    if (s_state.screen == READER_SCREEN_LIBRARY) {
+        int first = reader_window_start(s_state.book_count, s_state.selected);
+        if (first != s_state.shelf_first) {
+            s_state.book_count = reader_store_window(s_state.books, first, READER_ROWS);
+            s_state.shelf_first = first;
+        }
+    } else if (s_state.screen == READER_SCREEN_TOC && s_state.toc_mode == 0) {
+        int first = reader_window_start(s_state.index.count, s_state.toc_selected);
+        // Keep overlapping titles when the viewport advances by one row.
+        int shift = first - s_state.chapter_first;
+        if (!shift) return;
+        reader_chapter_info_t *rows = s_state.index.items;
+        int begin = 0, end = READER_ROWS;
+        if (shift > 0 && shift < READER_ROWS) {
+            begin = READER_ROWS - shift;
+            memmove(rows, rows + shift, begin * sizeof(*rows));
+        } else if (shift < 0 && shift > -READER_ROWS) {
+            end = -shift;
+            memmove(rows + end, rows, (READER_ROWS - end) * sizeof(*rows));
+        }
+        s_state.chapter_first = first;
+        for (int i = begin; i < end && first + i < s_state.index.count; ++i) {
+            rows[i].title[0] = 0;
+            reader_store_chapter(s_state.current_id, &s_state.index, first + i,
+                                 &rows[i].offset, rows[i].title);
+        }
+    } else if (s_state.screen == READER_SCREEN_TOC && s_state.toc_mode == 1) {
+        int first = reader_window_start(s_state.bookmark_count, s_state.toc_selected);
+        if (first == s_state.mark_first) return;
+        if (reader_store_marks(s_state.current_id, first, s_state.bookmarks, READER_ROWS) < 0) {
+            s_state.bookmark_count = 0;
+            set_hint("书签加载失败");
+            return;
+        }
+        s_state.mark_first = first;
+        for (int i = 0; i < READER_ROWS && first + i < s_state.bookmark_count; ++i) {
+            char *title = s_state.bookmark_titles[i];
+            s_state.bookmark_title_ptrs[i] = title;
+            if (reader_store_bookmark_excerpt(s_state.current_id, s_state.bookmarks[i],
+                                              title, READER_BOOKMARK_TITLE_SIZE) <= 0)
+                snprintf(title, READER_BOOKMARK_TITLE_SIZE, "书签位置");
+        }
+    }
+}
+
 static void render_screen(void)
 {
+    prepare_rows();
     if (!bsp_lvgl_lock(500)) return;
     render_screen_locked();
     bsp_lvgl_unlock();
@@ -548,7 +622,8 @@ static void render_screen(void)
 
 static void refresh_book_list(void)
 {
-    s_state.book_count = reader_store_list(s_state.books, READER_MAX_BOOKS);
+    s_state.book_count = reader_store_window(s_state.books, 0, READER_ROWS);
+    s_state.shelf_first = 0;
     // Rows 0..count-1 are books; row `count` is the pinned settings action.
     if (s_state.selected >= s_state.book_count + 1) {
         s_state.selected = 0;
@@ -558,7 +633,9 @@ static void refresh_book_list(void)
 static uint32_t chapter_start_offset(int chapter)
 {
     if (chapter < 0 || chapter >= s_state.index.count) return 0;
-    return (uint32_t)s_state.index.items[chapter].offset;
+    uint32_t off = 0;
+    reader_store_chapter(s_state.current_id, &s_state.index, chapter, &off, NULL);
+    return off;
 }
 
 static void show_loading_progress(const char *phase, size_t done, size_t total)
@@ -698,11 +775,12 @@ static int prev_chapter_last_page(uint32_t *out)
         if (page.next == 0) break;
         uint32_t next = cur + (uint32_t)page.next;
         if (next >= end) break;
+        if (guard == 511) return 0;
         offset_push(starts, &nstarts, HISTORY_DEPTH, cur);
         best = next;
         cur = next;
     }
-    s_state.chapter = s_state.chapter - 1;
+    s_state.chapter_high = 0;
     history_reset();
     for (int i = 0; i < nstarts; ++i) history_push(starts[i]);
     *out = best;
@@ -713,13 +791,13 @@ static int prev_chapter_last_page(uint32_t *out)
 // last row (book_count) is the pinned settings action. Keeping the list index
 // in s_state.selected means returning to the shelf highlights the very book
 // the reader just left.
-static void set_hint(const char *text);
+
 
 static void open_book(int list_index)
 {
     int book_idx = list_index;
     if (book_idx < 0 || book_idx >= s_state.book_count) return;
-    reader_book_info_t *b = &s_state.books[book_idx];
+    reader_book_info_t *b = &s_state.books[book_idx - s_state.shelf_first];
     snprintf(s_state.current_id, sizeof(s_state.current_id), "%s", b->id);
     snprintf(s_state.current_title, sizeof(s_state.current_title), "%s", b->title);
     // Progress is measured in ORIGINAL UTF-8 byte offsets (bookmarks and
@@ -747,8 +825,9 @@ static void open_book(int list_index)
     atomic_store(&s_loading, true);
     s_loading_started = now_ms();
     s_loading_updated = s_loading_started;
-    uint16_t saved_chapter = 0;
-    s_state.page_offset = reader_store_get_offset(s_state.current_id, &saved_chapter);
+    s_state.chapter_first = -READER_ROWS;
+    s_state.chapter_high = 0;
+    s_state.page_offset = reader_store_get_offset(s_state.current_id);
     if (s_state.page_offset > s_state.book_size) s_state.page_offset = 0;
     if (reader_store_build_index(s_state.current_id, &s_state.index,
                                 index_loading_progress, NULL) != ESP_OK) {
@@ -759,9 +838,8 @@ static void open_book(int list_index)
         return;
     }
     s_state.book_chars = s_state.index.char_count;
-    s_state.toc_selected = saved_chapter < s_state.index.count ? saved_chapter : 0;
-    s_state.chapter = (int)s_state.toc_selected;
     prepare_page();
+    s_state.toc_selected = s_state.chapter;
     // Rebuild the back history up to the resumed page so the first UP press
     // turns back instead of being swallowed by an empty stack.
     s_history_count = reader_store_history_load(s_state.current_id, s_state.page_offset,
@@ -793,7 +871,7 @@ static void close_book(void)
     // Pages are a property of an open book: never let the shelf or a later book
     // display the previous one's count.
     reader_pagemap_init(&s_state.pagemap, s_state.pagemap_anchors,
-                        s_state.pagemap_anchors ? PAGEMAP_ANCHOR_BUDGET : 0);
+                        s_state.anchor_capacity);
     s_state.page_no = 0;
     s_state.screen = READER_SCREEN_LIBRARY;
     refresh_book_list();
@@ -815,7 +893,8 @@ static void page_delta(int delta, int persist)
             // First page of a chapter (fresh open or a TOC jump): step onto the
             // previous chapter's last page. Books without chapter headings fall
             // back to a window search so UP never silently does nothing.
-            if (!prev_chapter_last_page(&prev) && !prev_page_in_window(&prev)) {
+            if ((s_state.page_offset != chapter_start_offset(s_state.chapter) ||
+                 !prev_chapter_last_page(&prev)) && !prev_page_in_window(&prev)) {
                 // Page 0 has no predecessor: step back onto the title card
                 // instead of swallowing the key. The cover is therefore a
                 // real, flippable page 0, not only a first-open splash.
@@ -838,8 +917,8 @@ static void page_delta(int delta, int persist)
 static void goto_chapter(int index)
 {
     if (index < 0 || index >= s_state.index.count) return;
-    s_state.page_offset = (uint32_t)s_state.index.items[index].offset;
-    s_state.chapter = index;
+    s_state.page_offset = chapter_start_offset(index);
+    s_state.chapter_high = 0;
     s_state.toc_selected = index;
     history_reset();
     prepare_page();
@@ -847,26 +926,21 @@ static void goto_chapter(int index)
     s_state.screen = READER_SCREEN_READER;
 }
 
-// Jump to the first page of a 10-page range picked in the TOC page tab. This
+// Jump to the first page of a percentage range picked in the TOC page tab. This
 // exists because chapter detection is heuristic: when a book's headings are
 // missing or wrong, a page range is still a dependable place to land.
 static void goto_page_group(int group)
 {
-    if (group < 0 || (uint32_t)group >= s_state.pagemap.groups) return;
-    const uint32_t page = (uint32_t)group * READER_PAGEMAP_GROUP + 1;
+    int pages = (int)s_state.pagemap.pages;
+    if (group < 0 || group >= reader_range_count(pages, s_state.range_percent)) return;
+    const uint32_t page = reader_range_end(pages, s_state.range_percent, group) + 1;
     uint32_t offset = 0;
     if (!reader_pagemap_offset_of(&s_state.pagemap, page_next_cb, NULL, page, &offset)) return;
     if (offset >= s_state.book_size) return;
 
     s_state.page_offset = offset;
-    // Land in the chapter that owns this page so the header subtitle is right.
-    int best = 0;
-    for (int i = 0; i < s_state.index.count; ++i) {
-        if (s_state.index.items[i].offset <= offset) best = i;
-    }
-    s_state.chapter = best;
-    s_state.toc_selected = s_state.chapter;
     prepare_page();
+    s_state.toc_selected = s_state.chapter;
     rebuild_history(chapter_start_offset(s_state.chapter), offset);
     persist_progress();
     s_state.screen = READER_SCREEN_READER;
@@ -880,23 +954,11 @@ static void set_hint(const char *text)
 
 static void load_bookmarks(void)
 {
-    s_state.bookmark_count = s_state.current_id[0]
-        ? reader_store_bookmark_list(reader_book_id(s_state.current_id),
-                                     s_state.bookmarks, READER_BOOKMARK_MAX)
-        : 0;
-    for (int i = 0; i < READER_BOOKMARK_MAX; ++i) {
-        s_state.bookmark_titles[i][0] = '\0';
-        s_state.bookmark_title_ptrs[i] = s_state.bookmark_titles[i];
-    }
-    for (int i = 0; i < s_state.bookmark_count; ++i) {
-        int n = reader_store_bookmark_excerpt(s_state.current_id,
-                                              s_state.bookmarks[i].offset,
-                                              s_state.bookmark_titles[i],
-                                              READER_BOOKMARK_TITLE_SIZE);
-        if (n <= 0) {
-            snprintf(s_state.bookmark_titles[i], READER_BOOKMARK_TITLE_SIZE,
-                     "%s", "书签位置");
-        }
+    s_state.mark_first = -1;
+    s_state.bookmark_count = reader_store_marks(s_state.current_id, 0, NULL, 0);
+    if (s_state.bookmark_count < 0) {
+        s_state.bookmark_count = 0;
+        set_hint("书签加载失败");
     }
     if (s_state.toc_selected >= s_state.bookmark_count) {
         s_state.toc_selected = s_state.bookmark_count > 0
@@ -911,10 +973,9 @@ static void goto_bookmark(int index)
     // mode changes how many lines fit on a page, so a page index would land
     // somewhere else after a mode switch. Starting pagination at this exact
     // byte always shows the same sentence, under either geometry.
-    s_state.page_offset = s_state.bookmarks[index].offset;
-    s_state.chapter = (int)s_state.bookmarks[index].chapter;
-    s_state.toc_selected = s_state.chapter;
+    s_state.page_offset = s_state.bookmarks[index - s_state.mark_first];
     prepare_page();
+    s_state.toc_selected = s_state.chapter;
     // Rebuild the back history with the CURRENT line budget. If the saved
     // offset is not a page boundary under this geometry, rebuild_history()
     // clears the stack and the window-search fallback takes over.
@@ -927,10 +988,8 @@ static void toggle_bookmark(void)
 {
     if (!s_state.current_id[0]) return;
     // Record the byte offset of the visible page start; see goto_bookmark().
-    int added = reader_store_bookmark_toggle(reader_book_id(s_state.current_id),
-                                             s_state.page_offset,
-                                             (uint16_t)s_state.chapter);
-    if (added < 0) return;
+    int added = reader_store_bookmark_toggle(s_state.current_id, s_state.page_offset);
+    if (added < 0) { set_hint("保存失败"); return; }
     load_bookmarks();
     set_hint(added ? "已添加书签" : "已移除书签");
 }
@@ -951,7 +1010,8 @@ static void request_delete_bookmark(void)
     s_hint[0] = '\0';
     s_state.confirm_kind = 1;
     s_state.confirm_from = READER_SCREEN_TOC;
-    s_state.confirm_offset = s_state.bookmarks[sel].offset;
+    sel -= s_state.mark_first;
+    s_state.confirm_offset = s_state.bookmarks[sel];
     s_state.confirm_id[0] = '\0';
     snprintf(s_state.confirm_label, sizeof(s_state.confirm_label), "%s",
              s_state.bookmark_titles[sel][0] ? s_state.bookmark_titles[sel]
@@ -968,7 +1028,7 @@ static void request_delete_book(void)
         set_hint("此项不可删除");
         return;
     }
-    const char *id = s_state.books[book_idx].id;
+    const char *id = s_state.books[book_idx - s_state.shelf_first].id;
     if (strcmp(id, READER_BUILTIN_GUIDE_ID) == 0) {
         set_hint("使用指南不可删除");
         return;
@@ -979,7 +1039,7 @@ static void request_delete_book(void)
     s_state.confirm_offset = 0;
     snprintf(s_state.confirm_id, sizeof(s_state.confirm_id), "%s", id);
     snprintf(s_state.confirm_label, sizeof(s_state.confirm_label), "%s",
-             s_state.books[book_idx].title);
+             s_state.books[book_idx - s_state.shelf_first].title);
     s_state.screen = READER_SCREEN_CONFIRM;
 }
 
@@ -1004,8 +1064,8 @@ static void confirm_delete(void)
         }
     } else if (kind == 1) {
         int removed = reader_store_bookmark_remove(
-            reader_book_id(s_state.current_id), s_state.confirm_offset);
-        set_hint(removed ? "已删除书签" : "删除失败");
+            s_state.current_id, s_state.confirm_offset);
+        set_hint(removed > 0 ? "已删除书签" : "删除失败");
         load_bookmarks();
     }
 }
@@ -1068,6 +1128,7 @@ static uint32_t page_start_at_or_before(uint32_t start, uint32_t target)
         if (page.next == 0) break;
         uint32_t next = cur + (uint32_t)page.next;
         if (next > target) break;
+        if (guard == 511) return target;
         best = next;
         cur = next;
     }
@@ -1112,10 +1173,14 @@ static void commit_font_size(void)
 // across eleven brightness values is one NVS write, not eleven.
 static void commit_ruler_setting(void)
 {
-    reader_store_set_setting("bl", (uint8_t)s_state.backlight);
-    reader_store_set_setting("auto", (uint8_t)s_state.auto_seconds);
-    // A new interval restarts the countdown rather than inheriting the old one.
-    s_auto_elapsed_ms = 0;
+    if (s_state.screen == READER_SCREEN_PAGE_RANGE) {
+        reader_store_set_setting("range", (uint8_t)s_state.range_percent);
+    } else if (s_state.screen == READER_SCREEN_BACKLIGHT) {
+        reader_store_set_setting("bl", (uint8_t)s_state.backlight);
+    } else if (s_state.screen == READER_SCREEN_AUTOPAGE) {
+        reader_store_set_setting("auto", (uint8_t)s_state.auto_seconds);
+        s_auto_elapsed_ms = 0;
+    }
 }
 
 static void cycle_setting(int row)
@@ -1165,6 +1230,9 @@ static void cycle_setting(int row)
         }
         break;
     case 7:
+        s_state.screen = READER_SCREEN_PAGE_RANGE;
+        break;
+    case 8:
         // Storage is a read-only sub-page; it queries the filesystem when rendered.
         s_state.screen = READER_SCREEN_STORAGE;
         break;
@@ -1176,7 +1244,7 @@ static void cycle_setting(int row)
 // Where a TOC list must start when its tab is entered. The point of the tab row
 // is "take me to where I am", so every tab opens on the reader's own position
 // instead of row 0: the chapter being read, the nearest bookmark at or before
-// this page, or the 10-page range that contains it. Starting at 0 forced a
+// this page, or the page range that contains it. Starting at 0 forced a
 // scroll from the beginning of the book every single time.
 static void toc_select_current(void)
 {
@@ -1191,37 +1259,20 @@ static void toc_select_current(void)
     case 1: {
         // Bookmarks are byte offsets, so "nearest" is the greatest offset at or
         // before the current page. No earlier bookmark means the first one.
-        int best = -1;
-        uint32_t best_offset = 0;
-        for (int i = 0; i < s_state.bookmark_count; ++i) {
-            const uint32_t offset = (uint32_t)s_state.bookmarks[i].offset;
-            if (offset <= s_state.page_offset &&
-                (best < 0 || offset >= best_offset)) {
-                best = i;
-                best_offset = offset;
-            }
+        int lo = 0, hi = s_state.bookmark_count;
+        while (lo < hi) {
+            int mid = lo + (hi - lo) / 2;
+            uint32_t offset;
+            if (reader_store_marks(s_state.current_id, mid, &offset, 1) <= mid) break;
+            if (offset <= s_state.page_offset) lo = mid + 1;
+            else hi = mid;
         }
-        if (best < 0 && s_state.bookmark_count > 0) {
-            // All bookmarks are ahead of the reader: start at the closest one.
-            best = 0;
-            for (int i = 1; i < s_state.bookmark_count; ++i) {
-                if ((uint32_t)s_state.bookmarks[i].offset <
-                    (uint32_t)s_state.bookmarks[best].offset) {
-                    best = i;
-                }
-            }
-        }
-        s_state.toc_selected = best >= 0 ? best : 0;
+        s_state.toc_selected = lo ? lo - 1 : 0;
         break;
     }
     default: {
-        uint32_t group = 0;
-        if (s_state.page_no > 0) {
-            group = (s_state.page_no - 1) / READER_PAGEMAP_GROUP;
-        }
-        const uint32_t groups = s_state.pagemap.groups;
-        if (groups > 0 && group >= groups) group = groups - 1;
-        s_state.toc_selected = groups > 0 ? (int)group : 0;
+        s_state.toc_selected = reader_range_for_page((int)s_state.pagemap.pages,
+                                                      s_state.range_percent, (int)s_state.page_no);
         break;
     }
     }
@@ -1237,13 +1288,11 @@ static void move_selection(int delta)
     switch (s_state.screen) {
     case READER_SCREEN_LIBRARY: max = s_state.book_count + 1; break;
     case READER_SCREEN_TOC:
-        // Mode 2 lists page ranges, so its length is the number of 10-page
-        // groups the page map produced, not a chapter/bookmark count.
         max = s_state.toc_mode == 0 ? s_state.index.count
             : s_state.toc_mode == 1 ? s_state.bookmark_count
-                                    : (int)s_state.pagemap.groups;
+                                    : reader_range_count((int)s_state.pagemap.pages, s_state.range_percent);
         break;
-    case READER_SCREEN_SETTINGS: max = 8; break;
+    case READER_SCREEN_SETTINGS: max = READER_SETTING_ROWS; break;
     default: return;
     }
     int *sel = s_state.screen == READER_SCREEN_LIBRARY ? &s_state.selected :
@@ -1302,6 +1351,9 @@ static void scroll_step(int delta)
         bsp_display_backlight((uint8_t)s_state.backlight);
         s_dim_stage = 0;
         return;
+    case READER_SCREEN_PAGE_RANGE:
+        s_state.range_percent = 1 + wrap_index(s_state.range_percent - 1 + delta, 100);
+        return;
     case READER_SCREEN_AUTOPAGE:
         s_state.auto_seconds = reader_autopage_option(
             wrap_index(reader_autopage_index(s_state.auto_seconds) + delta,
@@ -1320,14 +1372,13 @@ static void scroll_begin(int delta)
     scroll_step(s_scroll_dir);
 }
 
-// Runs inside the LVGL task, so it may draw directly. Any release stops it, and
-// scroll_step() clears the direction if the screen moved on underneath.
-static void scroll_tick(lv_timer_t *timer)
+// Keep all directory reads on the input worker. A release wakes the queue
+// immediately, even when the next scroll step is still a full interval away.
+static void scroll_tick(void)
 {
-    (void)timer;
-    if (s_scroll_dir == 0) return;
+    if (!s_scroll_dir) return;
     scroll_step(s_scroll_dir);
-    render_screen_locked();
+    render_screen();
 }
 
 // Toggle auto page-turning from the reading screen. Bound to a double tap for
@@ -1446,6 +1497,7 @@ static void process_key(const input_event_t *in)
             break;
         case READER_SCREEN_BACKLIGHT:
         case READER_SCREEN_AUTOPAGE:
+        case READER_SCREEN_PAGE_RANGE:
             if (in->btn == BSP_BTN_OK) {
                 commit_ruler_setting();
                 s_state.screen = READER_SCREEN_SETTINGS;
@@ -1514,6 +1566,7 @@ static void process_key(const input_event_t *in)
             break;
         case READER_SCREEN_BACKLIGHT:
         case READER_SCREEN_AUTOPAGE:
+        case READER_SCREEN_PAGE_RANGE:
             scroll_step(1);
             break;
         case READER_SCREEN_FINISHED:
@@ -1559,6 +1612,7 @@ static void process_key(const input_event_t *in)
             break;
         case READER_SCREEN_BACKLIGHT:
         case READER_SCREEN_AUTOPAGE:
+        case READER_SCREEN_PAGE_RANGE:
             scroll_step(-1);
             break;
         case READER_SCREEN_COVER:
@@ -1618,6 +1672,7 @@ static void process_key(const input_event_t *in)
             break;
         case READER_SCREEN_BACKLIGHT:
         case READER_SCREEN_AUTOPAGE:
+        case READER_SCREEN_PAGE_RANGE:
             commit_ruler_setting();
             s_state.screen = READER_SCREEN_SETTINGS;
             break;
@@ -1648,8 +1703,11 @@ static void input_task(void *arg)
     (void)arg;
     input_event_t in;
     for (;;) {
-        if (xQueueReceive(s_queue, &in, portMAX_DELAY) == pdTRUE && s_ready) {
-            process_key(&in);
+        if (xQueueReceive(s_queue, &in, s_scroll_dir ? pdMS_TO_TICKS(SCROLL_PERIOD_MS) :
+                                                    portMAX_DELAY) == pdTRUE) {
+            if (s_ready) process_key(&in);
+        } else if (s_ready) {
+            scroll_tick();
         }
     }
 }
@@ -1739,6 +1797,7 @@ esp_err_t reader_app_init(bsp_btn_cb_t key_cb)
         reader_backlight_step_index(reader_store_get_setting("bl", 100)));
     s_state.auto_seconds = reader_autopage_option(
         reader_autopage_index(reader_store_get_setting("auto", AUTO_PAGE_DEFAULT)));
+    s_state.range_percent = reader_range_percent(reader_store_get_setting("range", READER_RANGE_DEFAULT));
     s_state.idle_seconds = reader_store_get_setting("idle", 60);
     if (s_state.idle_seconds != 30 && s_state.idle_seconds != 60 &&
         s_state.idle_seconds != 120) {
@@ -1760,7 +1819,6 @@ esp_err_t reader_app_init(bsp_btn_cb_t key_cb)
     }
     reader_ui_init();
     s_tick_timer = lv_timer_create(tick, TICK_PERIOD_MS, NULL);
-    s_scroll_timer = lv_timer_create(scroll_tick, SCROLL_PERIOD_MS, NULL);
     render_screen_locked();
     bsp_lvgl_unlock();
 
@@ -1796,14 +1854,12 @@ void reader_app_deinit(void)
     pagemap_free();
     reader_transfer_stop();
     s_scroll_dir = 0;
-    if (s_tick_timer || s_scroll_timer) {
+    if (s_tick_timer) {
         if (bsp_lvgl_lock(1000)) {
-            if (s_scroll_timer) lv_timer_delete(s_scroll_timer);
-            if (s_tick_timer) lv_timer_delete(s_tick_timer);
+            lv_timer_delete(s_tick_timer);
             reader_ui_deinit();  // stops the screen after its timers are gone
             bsp_lvgl_unlock();
         }
-        s_scroll_timer = NULL;
         s_tick_timer = NULL;
     } else {
         reader_ui_deinit();

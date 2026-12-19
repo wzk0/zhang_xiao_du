@@ -8,6 +8,8 @@
 #include "reader_storage.h"
 #include "reader_text.h"
 #include "reader_zdx.h"
+#include "reader_preindex.h"
+#include "reader_records.h"
 
 #include "dirent.h"
 #include "esp_log.h"
@@ -245,10 +247,10 @@ void reader_store_history_save(const char *id, uint32_t offset, uint32_t layout,
 int reader_store_pagemap_load(const char *id, uint32_t geometry, uint32_t book_size,
                               reader_pagemap_t *map)
 {
-    if (!s_store_mounted || !valid_uploaded_id(id) || !map || !map->anchors ||
-        map->capacity == 0) {
-        return 0;
-    }
+    if (!s_store_mounted || !valid_uploaded_id(id) || !map) return 0;
+    reader_zdx_t *z = zdx_for(id);
+    if (z && z->original_size == book_size && reader_preindex_pages(z, geometry, map)) return 1;
+    if (!map->anchors || !map->capacity) return 0;
     uint32_t pages = 0;
     size_t n = cache_read_ex(id, 'p', geometry, book_size, &pages, map->anchors,
                              map->capacity * sizeof(uint32_t));
@@ -261,8 +263,12 @@ int reader_store_pagemap_load(const char *id, uint32_t geometry, uint32_t book_s
     for (uint32_t i = 1; i < groups; ++i) {
         if (map->anchors[i] <= map->anchors[i - 1]) return 0;
     }
-    if (pages < (groups - 1) * READER_PAGEMAP_GROUP + 1) return 0;
-    map->groups = groups;
+    uint32_t logical = 1 + (pages - 1) / READER_PAGEMAP_GROUP;
+    uint32_t stride = reader_anchor_stride(logical, map->capacity);
+    if (pages > book_size || groups != 1 + (logical - 1) / stride ||
+        map->anchors[groups - 1] >= book_size) return 0;
+    map->stride = stride;
+    map->groups = logical;
     map->pages = pages;
     map->truncated = 0;
     return 1;
@@ -276,7 +282,7 @@ void reader_store_pagemap_save(const char *id, uint32_t geometry, uint32_t book_
     // never cached: the next open simply rebuilds.
     if (map->truncated || map->groups == 0 || map->pages == 0) return;
     cache_write_ex(id, 'p', geometry, book_size, map->pages, map->anchors,
-                   (size_t)map->groups * sizeof(uint32_t));
+                   (size_t)reader_anchor_count(map) * sizeof(uint32_t));
 }
 
 static void sanitize_name(const char *in, char *out)
@@ -436,17 +442,27 @@ esp_err_t reader_store_space(size_t *total, size_t *used, size_t *free_bytes)
     return ESP_OK;
 }
 
-int reader_store_list(reader_book_info_t *out, int max)
+static int enumerate_books(reader_book_info_t *out, int first, int max,
+                           reader_book_visitor_t visitor, void *ctx)
 {
-    if (!out || max <= 0) return 0;
+    reader_book_info_t one;
+    // A full refresh (first == 0) follows every transfer or deletion.
+    // With a clean directory, subsequent windows need only readdir up to
+    // the visible rows. Keep verifying every entry if any probe failed.
+    static int verified_total = -1;
+    bool all = visitor != NULL;
+    bool fast = !all && first > 0 && verified_total >= 0;
+    bool clean = true;
     int count = 0;
 
-    for (int i = 0; i < g_builtin_book_count && count < max; ++i) {
+    for (int i = 0; i < g_builtin_book_count; ++i) {
         // Deleted samples stay in Flash but disappear from the shelf. The
         // protected guide (index 0) is never filtered out.
         if (i > 0 && i < 8 && (s_hidden_builtins & (1u << i))) continue;
         const reader_builtin_book_t *book = &g_builtin_books[i];
-        reader_book_info_t *b = &out[count++];
+        int slot = count++ - first;
+        if (!all && (slot < 0 || slot >= max)) continue;
+        reader_book_info_t *b = all ? &one : &out[slot];
         snprintf(b->id, sizeof(b->id), "%s", book->id);
         snprintf(b->title, sizeof(b->title), "%s", book->title);
         // Shelf shows the compressed footprint; progress/subtitle use the
@@ -454,37 +470,44 @@ int reader_store_list(reader_book_info_t *out, int max)
         b->size = (uint32_t)book->zdx_len;
         b->orig_size = book->orig_size;
         b->builtin = true;
+        if (all && !visitor(b, ctx)) return count;
     }
 
     if (!s_store_mounted) return count;
     DIR *dir = opendir(BOOKS_BASE);
     if (!dir) return count;
     struct dirent *ent;
-    while ((ent = readdir(dir)) != NULL && count < max) {
+    while ((ent = readdir(dir)) != NULL) {
         const char *name = ent->d_name;
         if (name[0] == '.') continue;  // skip .upload.tmp and hidden files
         size_t nlen = strlen(name);
         if (nlen < 4 || strcmp(name + nlen - 4, BOOK_EXT) != 0) continue;
 
+        if (fast && count >= first + max) break;
+        if (fast && count < first) { ++count; continue; }
         char path[READER_BOOK_ID_MAX + 16];
         book_path(name, path, sizeof(path));
         struct stat st;
-        if (stat(path, &st) != 0) continue;
+        if (stat(path, &st) != 0) { clean = false; continue; }
 
         // A name that does not fit the id field could never be reopened for
         // reading, so skip it instead of silently truncating the id.
-        if (nlen >= sizeof(out[count].id)) continue;
+        if (nlen >= READER_BOOK_ID_MAX) { clean = false; continue; }
 
         FILE *fp = fopen(path, "rb");
-        if (!fp) continue;
+        if (!fp) { clean = false; continue; }
         // Header-only probe: no ~18 KiB decoder on this task's small stack.
         uint32_t orig_size = 0, text_chars = 0;
         if (reader_zdx_probe(fp, &orig_size, &text_chars) != 0) {
+            clean = false;
             // Unreadable/legacy file: skip rather than offer a broken shelf row.
             fclose(fp);
             continue;
         }
-        reader_book_info_t *b = &out[count++];
+        fclose(fp);
+        int slot = count++ - first;
+        if (!all && (slot < 0 || slot >= max)) continue;
+        reader_book_info_t *b = all ? &one : &out[slot];
         snprintf(b->id, sizeof(b->id), "%.*s",
                  (int)(sizeof(b->id) - 1), name);
         const char *id_for_title = b->id;
@@ -499,10 +522,23 @@ int reader_store_list(reader_book_info_t *out, int max)
         b->size = (uint32_t)st.st_size;
         b->orig_size = orig_size;
         b->builtin = false;
-        fclose(fp);
+        if (all && !visitor(b, ctx)) break;
     }
     closedir(dir);
+    if (fast && clean) return verified_total;
+    if (!all) verified_total = clean ? count : -1;
+    if (fast) return enumerate_books(out, first, max, NULL, NULL);
     return count;
+}
+
+int reader_store_window(reader_book_info_t *out, int first, int max)
+{
+    return enumerate_books(out, first, max, NULL, NULL);
+}
+
+int reader_store_visit(reader_book_visitor_t visitor, void *ctx)
+{
+    return enumerate_books(NULL, 0, 0, visitor, ctx);
 }
 
 int reader_store_read(const char *id, size_t offset, char *buf, size_t len)
@@ -516,28 +552,79 @@ int reader_store_read(const char *id, size_t offset, char *buf, size_t len)
     return (int)reader_zdx_read(z, offset, buf, len);
 }
 
-// Truncate a line to a title without splitting a UTF-8 character.
-static void copy_title(const char *line, size_t len, char *dst, size_t dst_size)
+// Old uploads have no random-access directory. Cache only the byte offsets;
+// titles are read from the original text. If Flash is full a bounded-memory
+// scan can still locate a requested entry.
+#define OFFSET_VERSION 3u
+#define LOCAL_PREFIX (sizeof(((reader_book_index_t *)0)->positions) / sizeof(uint32_t))
+
+static int scan_chapters(reader_zdx_t *z, reader_book_index_t *idx, FILE *file,
+                         int wanted, uint32_t *result, reader_index_progress_fn progress, void *ctx)
 {
-    size_t used = 0, pos = 0;
-    while (pos < len && used + 5 < dst_size) {
-        size_t consumed = 0;
-        (void)reader_utf8_decode(line + pos, len - pos, &consumed);
-        if (consumed == 0 || used + consumed + 1 >= dst_size) break;
-        memcpy(dst + used, line + pos, consumed);
-        used += consumed;
-        pos += consumed;
+    static char chunk[1024];
+    char line[192];
+    size_t start = 0, len = 0;
+    uint32_t total = z->original_size, crc = UINT32_MAX;
+    int count = 0;
+    bool writing = file != NULL;
+    for (size_t pos = 0; pos < total;) {
+        size_t n = reader_zdx_read(z, pos, chunk, sizeof(chunk));
+        if (!n) return -1;
+        for (size_t i = 0; i < n; ++i) {
+            unsigned char c = chunk[i];
+            if (idx && (c & 0xc0) != 0x80 && c != ' ' && (c < 9 || c > 13)) ++idx->char_count;
+            bool newline = c == '\n' || c == '\r';
+            if (!newline && len < sizeof(line)) line[len++] = (char)c;
+            if (!newline && pos + i + 1 < total) continue;
+            if (len && reader_chapter_match(line, len)) {
+                uint32_t off = start;
+                if (count == wanted) { *result = off; return 1; }
+                if (idx && (unsigned)count < LOCAL_PREFIX) idx->positions[count] = off;
+                if (writing) {
+                    writing = fwrite(&off, sizeof(off), 1, file) == 1;
+                    crc = uzlib_crc32(&off, sizeof(off), crc);
+                }
+                ++count;
+            }
+            start = pos + i + 1;
+            len = 0;
+        }
+        pos += n;
+        if (progress) progress(pos, total, ctx);
+        if (pos % 32768 == 0) vTaskDelay(1);
     }
-    dst[used] = '\0';
+    if (!idx) return 0;
+    idx->synthetic = !count;
+    idx->count = count ? count : 1;
+    if (writing && count) {
+        book_cache_header_t h = {.version = OFFSET_VERSION, .key1 = total, .key2 = z->file_size,
+                                 .aux = idx->char_count, .size = count * sizeof(uint32_t), .crc = ~crc};
+        snprintf(h.id, sizeof(h.id), "%s", s_zdx_id);
+        idx->cached = !fseek(file, 0, SEEK_SET) && fwrite(&h, sizeof(h), 1, file) == 1;
+    }
+    return 1;
 }
 
-static void index_add_line(reader_book_index_t *out, const char *line, size_t len,
-                           size_t offset)
+static bool load_offsets(FILE *fp, const char *id, reader_zdx_t *z, reader_book_index_t *idx)
 {
-    if (!len || out->count >= READER_MAX_CHAPTERS || !reader_chapter_match(line, len)) return;
-    reader_chapter_info_t *item = &out->items[out->count++];
-    item->offset = offset;
-    copy_title(line, len, item->title, sizeof(item->title));
+    book_cache_header_t h;
+    if (fread(&h, sizeof(h), 1, fp) != 1 || h.version != OFFSET_VERSION ||
+        h.key1 != z->original_size || h.key2 != (uint32_t)z->file_size ||
+        strncmp(h.id, id, sizeof(h.id)) || !h.size || h.size % 4 ||
+        h.size / 4 > h.key1 || h.aux > h.key1) return false;
+    uint32_t crc = UINT32_MAX, prev = 0;
+    for (uint32_t i = 0; i < h.size / 4; ++i) {
+        uint32_t off;
+        if (fread(&off, 4, 1, fp) != 1 || off >= h.key1 || (i && off <= prev)) return false;
+        if (i < LOCAL_PREFIX) idx->positions[i] = off;
+        crc = uzlib_crc32(&off, 4, crc);
+        prev = off;
+    }
+    if (~crc != h.crc) return false;
+    idx->count = h.size / 4;
+    idx->char_count = h.aux;
+    idx->cached = 1;
+    return true;
 }
 
 esp_err_t reader_store_build_index(const char *id, reader_book_index_t *out,
@@ -546,62 +633,68 @@ esp_err_t reader_store_build_index(const char *id, reader_book_index_t *out,
     if (!id || !out) return ESP_ERR_INVALID_ARG;
     reader_zdx_t *z = zdx_for(id);
     if (!z) return ESP_ERR_NOT_FOUND;
-    uint32_t total = z->original_size;
-    uint32_t file_size = (uint32_t)z->file_size;
-    bool cacheable = s_store_mounted && valid_uploaded_id(id);
-    // Store just the populated entries. Old fixed-size records are larger
-    // than items[] and are automatically regenerated on their first use.
-    if (cacheable) {
-        uint32_t chars;
-        size_t bytes = cache_read_ex(id, 'i', total, file_size, &chars,
-                                     out->items, sizeof(out->items));
-        if (bytes && bytes % sizeof(out->items[0]) == 0 && chars <= total) {
-            out->count = bytes / sizeof(out->items[0]);
-            out->char_count = chars;
-            return ESP_OK;
+    if (reader_preindex_chapters(z, out)) return ESP_OK;
+    char path[32];
+    FILE *file = NULL;
+    if (s_store_mounted && valid_uploaded_id(id)) {
+        cache_path(id, 'i', path, sizeof(path));
+        file = fopen(path, "rb");
+        if (file) {
+            bool ok = load_offsets(file, id, z, out);
+            fclose(file);
+            if (ok) return ESP_OK;
+        }
+        file = fopen(path, "wb");
+        book_cache_header_t empty = {0};
+        if (file && fwrite(&empty, sizeof(empty), 1, file) != 1) {
+            fclose(file);
+            remove(path);
+            file = NULL;
         }
     }
-
     memset(out, 0, sizeof(*out));
-    static char chunk[1024];
-    char line[192];
-    size_t line_len = 0;
-    size_t line_start = 0;
-    size_t absolute = 0;
-    if (progress) progress(0, total, ctx);
+    if (progress) progress(0, z->original_size, ctx);
+    int rc = scan_chapters(z, out, file, -1, NULL, progress, ctx);
+    if (file) {
+        if (fclose(file)) out->cached = 0;
+        if (!out->cached) remove(path);
+    }
+    return rc > 0 ? ESP_OK : ESP_FAIL;
+}
 
-    while (absolute < total) {
-        size_t chunk_len = reader_zdx_read(z, absolute, chunk, sizeof(chunk));
-        if (chunk_len == 0) return ESP_FAIL;
-        for (size_t i = 0; i < chunk_len; ++i) {
-            unsigned char c = (unsigned char)chunk[i];
-            size_t pos = absolute + i;
-            // Count UTF-8 leading bytes, excluding ASCII whitespace and a BOM.
-            if ((c & 0xC0u) != 0x80u && c != ' ' && (c < '\t' || c > '\r') &&
-                !(pos < 3 && (c == 0xEFu || c == 0xBBu || c == 0xBFu))) {
-                ++out->char_count;
-            }
-            if (out->count >= READER_MAX_CHAPTERS) continue;
-            if (c == '\n' || c == '\r') {
-                index_add_line(out, line, line_len, line_start);
-                line_len = 0;
-                line_start = pos + 1;
-            } else if (line_len + 1 < sizeof(line)) {
-                line[line_len++] = (char)c;
+int reader_store_chapter(const char *id, const reader_book_index_t *idx, int i,
+                         uint32_t *offset, char *title)
+{
+    if (i < 0 || i >= idx->count) return 0;
+    reader_zdx_t *z = zdx_for(id);
+    if (!z) return 0;
+    if (idx->directory) return reader_preindex_item(z, idx, i, offset, title);
+    if ((unsigned)i < LOCAL_PREFIX) *offset = idx->positions[i];
+    else {
+        bool found = false;
+        if (idx->cached) {
+            char path[32];
+            cache_path(id, 'i', path, sizeof(path));
+            FILE *fp = fopen(path, "rb");
+            if (fp) {
+                found = !fseek(fp, sizeof(book_cache_header_t) + 4u * i, SEEK_SET) &&
+                        fread(offset, 4, 1, fp) == 1 && *offset < z->original_size;
+                fclose(fp);
             }
         }
-        absolute += chunk_len;
-        if (progress) progress(absolute, total, ctx);
-        if (absolute % (32u * 1024u) == 0) vTaskDelay(1);
+        if (!found && scan_chapters(z, NULL, NULL, i, offset, NULL, NULL) != 1) return 0;
     }
-    index_add_line(out, line, line_len, line_start);
-    if (out->count == 0) {
-        snprintf(out->items[0].title, sizeof(out->items[0].title), "%s", "开篇");
-        out->count = 1;
+    if (title) {
+        if (idx->synthetic) snprintf(title, READER_TITLE_VIEW, "%s", "开篇");
+        else {
+            char buf[READER_TITLE_VIEW];
+            size_t n = reader_zdx_read(z, *offset, buf, sizeof(buf));
+            size_t len = 0;
+            while (len < n && buf[len] != '\n' && buf[len] != '\r') ++len;
+            reader_excerpt(buf, len, READER_TITLE_VIEW, title, READER_TITLE_VIEW);
+        }
     }
-    if (cacheable) cache_write_ex(id, 'i', total, file_size, out->char_count,
-                                  out->items, out->count * sizeof(out->items[0]));
-    return ESP_OK;
+    return 1;
 }
 
 esp_err_t reader_store_begin_upload(const char *name, char *out_id, size_t out_id_size)
@@ -622,26 +715,6 @@ esp_err_t reader_store_begin_upload(const char *name, char *out_id, size_t out_i
     if (strlen(base) >= out_id_size || !recover_replacement()) {
         xSemaphoreGive(s_upload_lock);
         return ESP_FAIL;
-    }
-    char dst[READER_BOOK_ID_MAX + 16];
-    book_path(base, dst, sizeof(dst));
-    struct stat st;
-    if (stat(dst, &st) != 0) {
-        if (errno != ENOENT) {
-            xSemaphoreGive(s_upload_lock);
-            return ESP_FAIL;
-        }
-        reader_book_info_t *books = malloc(READER_MAX_BOOKS * sizeof(*books));
-        if (!books) {
-            xSemaphoreGive(s_upload_lock);
-            return ESP_ERR_NO_MEM;
-        }
-        int count = reader_store_list(books, READER_MAX_BOOKS);
-        free(books);
-        if (count == READER_MAX_BOOKS) {
-            xSemaphoreGive(s_upload_lock);
-            return ESP_ERR_INVALID_SIZE;
-        }
     }
     snprintf(out_id, out_id_size, "%s", base);
 
@@ -693,6 +766,10 @@ static int verify_and_count(const char *path, reader_charset_report_t *coverage_
     char buf[512 + 4];
     size_t carry = 0;
     reader_charset_report_t total = {0};
+    // A phone-generated report avoids a second UTF-8 / font lookup pass.
+    // Still inflate every byte and check its CRC before committing the book.
+    uint32_t expected = 0, crc = UINT32_MAX;
+    bool indexed = reader_preindex_report(z, &total, &expected);
     size_t offset = 0;
     while (offset < z->original_size) {
         size_t n = reader_zdx_read(z, offset, buf + carry, 512);
@@ -704,6 +781,11 @@ static int verify_and_count(const char *path, reader_charset_report_t *coverage_
         size_t len = carry + n;
         offset += n;
         if (offset % (32u * 1024u) == 0) vTaskDelay(1);
+
+        if (indexed) {
+            crc = uzlib_crc32(buf, n, crc);
+            continue;
+        }
 
         // Do not scan an incomplete UTF-8 sequence at the window boundary;
         // carry those bytes into the next window instead of miscounting them.
@@ -734,6 +816,7 @@ static int verify_and_count(const char *path, reader_charset_report_t *coverage_
     // Any leftover carried bytes are an incomplete UTF-8 tail; ignore them.
     reader_zdx_close(z);
     fclose(fp);
+    if (indexed && ~crc != expected) return -1;
     if (coverage_out) *coverage_out = total;
     return 0;
 }
@@ -855,50 +938,47 @@ static void progress_save_locked(void)
     if (err != ESP_OK) ESP_LOGW(TAG, "保存进度失败: %s", esp_err_to_name(err));
 }
 
-bool reader_store_has_progress(const char *id)
+// Keep v1 NVS blobs readable. New records use the full stable book ID,
+// not its hash or the old 16-bit chapter number. A newer file wins.
+static void record_path(const char *id, char kind, char *path, size_t size)
 {
-    if (!id) return false;
-    if (!s_progress_lock ||
-        xSemaphoreTake(s_progress_lock, pdMS_TO_TICKS(200)) != pdTRUE) {
+    snprintf(path, size, "%s/.%c-%s", BOOKS_BASE, kind, id);
+}
+
+static bool read_progress(const char *id, uint32_t *offset)
+{
+    if (!id || !s_progress_lock || xSemaphoreTake(s_progress_lock, pdMS_TO_TICKS(500)) != pdTRUE)
         return false;
-    }
-    reader_progress_entry_t entry;
-    bool found = reader_progress_find(&s_progress, reader_book_id(id), &entry) != 0;
+    char path[72];
+    record_path(id, 'r', path, sizeof(path));
+    reader_progress_entry_t old;
+    int n = reader_progress_find(&s_progress, reader_book_id(id), &old);
+    bool found = reader_records_window(path, &old.offset, n, 0, offset, 1) == 1;
     xSemaphoreGive(s_progress_lock);
     return found;
 }
 
-uint32_t reader_store_get_offset(const char *id, uint16_t *chapter_out)
+bool reader_store_has_progress(const char *id)
 {
-    if (!id) return 0;
-    if (chapter_out) *chapter_out = 0;
-    if (!s_progress_lock || xSemaphoreTake(s_progress_lock, pdMS_TO_TICKS(200)) != pdTRUE) {
-        return 0;
-    }
-    reader_progress_entry_t entry;
-    uint32_t offset = 0;
-    if (reader_progress_find(&s_progress, reader_book_id(id), &entry)) {
-        offset = entry.offset;
-        if (chapter_out) *chapter_out = entry.chapter;
-    }
-    xSemaphoreGive(s_progress_lock);
-    return offset;
+    uint32_t offset;
+    return read_progress(id, &offset);
 }
 
-void reader_store_set_offset(const char *id, uint32_t offset, uint16_t chapter)
+uint32_t reader_store_get_offset(const char *id)
 {
-    if (!id || !s_nvs_open || !s_progress_lock) return;
-    if (xSemaphoreTake(s_progress_lock, pdMS_TO_TICKS(500)) != pdTRUE) return;
+    uint32_t offset;
+    return read_progress(id, &offset) ? offset : 0;
+}
 
-    reader_progress_entry_t entry = {
-        .book_id = reader_book_id(id),
-        .offset = offset,
-        .chapter = chapter,
-        .flags = 0,
-    };
-    reader_progress_set(&s_progress, &entry);
-    progress_save_locked();
+int reader_store_set_offset(const char *id, uint32_t offset)
+{
+    if (!id || !s_progress_lock || xSemaphoreTake(s_progress_lock, pdMS_TO_TICKS(500)) != pdTRUE)
+        return -1;
+    char path[72];
+    record_path(id, 'r', path, sizeof(path));
+    int rc = reader_records_edit(path, NULL, 0, offset, RECORD_PROGRESS);
     xSemaphoreGive(s_progress_lock);
+    return rc;
 }
 
 uint8_t reader_store_get_setting(const char *key, uint8_t fallback)
@@ -946,52 +1026,41 @@ static void bookmarks_save_locked(void)
     if (err != ESP_OK) ESP_LOGW(TAG, "保存书签失败: %s", esp_err_to_name(err));
 }
 
-int reader_store_bookmark_list(uint32_t book_id, reader_bookmark_entry_t *out, int max)
+static int marks(const char *id, int first, uint32_t *out, int size, int op, uint32_t offset)
 {
-    if (!out || max <= 0 || !s_progress_lock) return 0;
-    int n = 0;
-    if (xSemaphoreTake(s_progress_lock, pdMS_TO_TICKS(200)) == pdTRUE) {
-        n = reader_bookmark_list(&s_bookmarks, book_id, out, max);
-        xSemaphoreGive(s_progress_lock);
+    if (!id || !s_progress_lock || xSemaphoreTake(s_progress_lock, pdMS_TO_TICKS(500)) != pdTRUE)
+        return -1;
+    char path[72];
+    record_path(id, 'b', path, sizeof(path));
+    uint32_t bid = reader_book_id(id), legacy[READER_BOOKMARK_MAX];
+    int count = 0;
+    for (unsigned i = 0; i < s_bookmarks.count; ++i) {
+        const reader_bookmark_entry_t *e = &s_bookmarks.entries[i];
+        if (e->book_id != bid) continue;
+        int j = count++;
+        while (j && legacy[j - 1] > e->offset) { legacy[j] = legacy[j - 1]; --j; }
+        legacy[j] = e->offset;
     }
-    return n;
-}
-
-int reader_store_bookmark_toggle(uint32_t book_id, uint32_t offset, uint16_t chapter)
-{
-    if (!s_nvs_open || !s_progress_lock) return -1;
-    if (xSemaphoreTake(s_progress_lock, pdMS_TO_TICKS(500)) != pdTRUE) return -1;
-
-    int added;
-    if (reader_bookmark_find(&s_bookmarks, book_id, offset) >= 0) {
-        reader_bookmark_remove(&s_bookmarks, book_id, offset);
-        added = 0;
-    } else {
-        reader_bookmark_entry_t e = {
-            .book_id = book_id,
-            .offset = offset,
-            .chapter = chapter,
-            .flags = 0,
-        };
-        added = reader_bookmark_add(&s_bookmarks, &e) > 0 ? 1 : 0;
-    }
-    bookmarks_save_locked();
+    int result = op < 0 ? reader_records_window(path, legacy, count, first, out, size)
+                        : reader_records_edit(path, legacy, count, offset, op);
     xSemaphoreGive(s_progress_lock);
-    return added;
+    return result;
 }
 
-int reader_store_bookmark_remove(uint32_t book_id, uint32_t offset)
+int reader_store_marks(const char *id, int first, uint32_t *out, int size)
 {
-    if (!s_nvs_open || !s_progress_lock) return 0;
-    if (xSemaphoreTake(s_progress_lock, pdMS_TO_TICKS(500)) != pdTRUE) return 0;
-    int removed = reader_bookmark_remove(&s_bookmarks, book_id, offset);
-    if (removed) bookmarks_save_locked();
-    xSemaphoreGive(s_progress_lock);
-    return removed;
+    return marks(id, first, out, size, -1, 0);
 }
 
-// Half-width units in a bookmark label: ten Hanzi, plus room for an ellipsis.
-#define BOOKMARK_EXCERPT_UNITS 20
+int reader_store_bookmark_toggle(const char *id, uint32_t offset)
+{
+    return marks(id, 0, NULL, 0, RECORD_ADD_OR_REMOVE, offset);
+}
+
+int reader_store_bookmark_remove(const char *id, uint32_t offset)
+{
+    return marks(id, 0, NULL, 0, RECORD_REMOVE, offset);
+}
 
 int reader_store_bookmark_excerpt(const char *id, uint32_t offset,
                                   char *out, size_t out_size)
@@ -1003,7 +1072,7 @@ int reader_store_bookmark_excerpt(const char *id, uint32_t offset,
         out[0] = '\0';
         return 0;
     }
-    return reader_excerpt(window, (size_t)n, BOOKMARK_EXCERPT_UNITS,
+    return reader_excerpt(window, (size_t)n, (int)out_size,
                           out, out_size);
 }
 
@@ -1042,6 +1111,11 @@ esp_err_t reader_store_delete_book(const char *id)
     if (s_progress_lock &&
         xSemaphoreTake(s_progress_lock, pdMS_TO_TICKS(500)) == pdTRUE) {
         uint32_t bid = reader_book_id(id);
+        char path[72];
+        record_path(id, 'r', path, sizeof(path));
+        remove(path);
+        record_path(id, 'b', path, sizeof(path));
+        remove(path);
         if (reader_progress_remove(&s_progress, bid)) progress_save_locked();
         if (reader_bookmark_remove_book(&s_bookmarks, bid)) bookmarks_save_locked();
         xSemaphoreGive(s_progress_lock);

@@ -24,6 +24,7 @@ typedef enum {
     READER_SCREEN_STORAGE,
     READER_SCREEN_CONFIRM,
     READER_SCREEN_BACKLIGHT,  // brightness ruler (same shape as the font picker)
+    READER_SCREEN_PAGE_RANGE,
     READER_SCREEN_AUTOPAGE,   // auto page-turn interval ruler
     READER_SCREEN_COVER,   // first-open title card, shown during the load pause
 } reader_screen_t;
@@ -32,7 +33,7 @@ typedef enum {
 
 // Bytes for one bookmark label (UTF-8, NUL included). A label is a short
 // excerpt of the book text at the bookmark offset, never a chapter name.
-#define READER_BOOKMARK_TITLE_SIZE 40
+#define READER_BOOKMARK_TITLE_SIZE 256
 
 void reader_ui_init(void);
 void reader_ui_deinit(void);
@@ -75,22 +76,21 @@ void reader_ui_render_reader(const char *title, const char *chapter,
 // list. Each tab carries its own count, so no separate caption sits above them.
 // `mark_titles` holds one excerpt label per bookmark (see reader_excerpt);
 // bookmark rows show the text the reader marked, not a chapter heading.
-// `page_groups` is how many READER_PAGEMAP_GROUP-sized ranges the page map has
-// (0 when the map is unavailable) and `page_count` is the total page count; the
-// page tab turns them into "1—10页" rows for books whose chapters are unreliable.
+// Page ranges use the current layout and the saved percentage.
 void reader_ui_render_toc(const reader_book_index_t *index,
                           int mark_count, const char *const *mark_titles,
-                          int page_groups, int page_count,
+                          int range_percent, int page_count,
                           int mode, int focus, int selected,
                           const char *battery);
 // `auto_seconds` is the auto page-turn interval (0 = off); the row opens its own
 // ruler page, exactly like 正文字号 and 屏幕亮度 do.
 void reader_ui_render_settings(int selected, int font_size, int backlight,
                                int auto_seconds, int idle_seconds, reader_theme_t theme,
-                               int immersive, const char *battery);
+                               int immersive, int range_percent, const char *battery);
 // Brightness ruler: a big percentage, the ladder as dots, and the actual change
 // applied live while the reader scrolls it.
 void reader_ui_render_backlight_picker(int backlight, const char *battery);
+void reader_ui_render_range_picker(int percent, const char *battery);
 // Auto page-turn ruler. The page also carries the hint about the reading-screen
 // shortcut, because that is where the reader looks for it.
 void reader_ui_render_autopage_picker(int auto_seconds, const char *battery);

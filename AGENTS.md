@@ -8,6 +8,15 @@ This file and the root `README.md` are the only maintained documents. Read this
 file first; for everything else the code is the reference: headers,
 neighbouring implementations, and `components/bsp/include/bsp_pins.h`.
 
+## Collaboration preferences
+
+- Prioritize efficiency. Inspect relevant code and existing edits, then act within the request. Avoid repeated permission requests for steps already authorized.
+- Use the smallest meaningful checks for the change. For documentation or artwork, check content, links and layout. For firmware, keep the required build and validation gate, avoid redundant runs and leave hands-on interaction and visual acceptance to the user unless asked.
+- Do not back up Flash by default. On an authorized upgrade with confirmed matching partitions, prefer an application-only write to preserve settings and books. Report any risk of data loss before proceeding beyond the authorized scope.
+- Keep the reader UI consistent with the README and `main/reader_ui.c`. Keep promotional images restrained and vary the placement of real screenshots. Avoid saturated decorative backgrounds and repeated centered compositions.
+- Only commit, push or release when requested. For a patch bump, check the latest stable remote version and increment its last component. After pushing, verify the requested branch and tag, provide links, then stop. Do not watch GitHub Actions unless asked. Distinguish a pushed tag from a published release.
+- Reply concisely in Chinese. For copywriting requests, return copy ready to paste.
+
 ## Required AI skills
 
 The following five skills are required for AI-assisted development in this repository:
@@ -102,7 +111,7 @@ retain the separate authorization requirements for flashing, Git writes, and pub
 
 ## Required validation and delivery
 
-Run the smallest relevant check while iterating, then run the complete gate before delivery:
+Run the smallest relevant check while iterating, then run the complete gate before firmware delivery:
 
 ```bash
 ./tools/validate.sh --static    # repository checks + host tests
@@ -125,7 +134,7 @@ Unverified: remaining board, instrument, or user checks
   Flash readback is never a prerequisite. It also does not authorize a full-chip
   erase or promise that user data survives.
 - After each complete implementation of a user-requested firmware change,
-  proactively ask whether to flash it for testing; do not wait for a release
+  if flashing is not already authorized, ask whether to flash it for testing; do not wait for a release
   request. If no device is detected, ask the user to turn it on and connect it to
   a computer USB port with a data-capable cable. Detection alone is not consent:
   obtain approval before flashing.

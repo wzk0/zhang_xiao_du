@@ -261,30 +261,40 @@ static esp_err_t handle_space(httpd_req_t *req)
     return send_json(req, 200, body);
 }
 
+typedef struct {
+    httpd_req_t *req;
+    esp_err_t err;
+    bool first;
+    char name[READER_BOOK_TITLE_MAX * 6 + 1];
+    char id[READER_BOOK_ID_MAX * 6 + 1];
+    char entry[READER_BOOK_TITLE_MAX * 6 + READER_BOOK_ID_MAX * 6 + 64];
+} list_response_t;
+
+static int send_book(const reader_book_info_t *book, void *ctx)
+{
+    list_response_t *r = ctx;
+    if (book->builtin) return 1;
+    json_escape(book->title, r->name, sizeof(r->name));
+    json_escape(book->id, r->id, sizeof(r->id));
+    snprintf(r->entry, sizeof(r->entry), "%s{\"id\":\"%s\",\"name\":\"%s\",\"size\":%u}",
+             r->first ? "" : ",", r->id, r->name, (unsigned)book->size);
+    r->first = false;
+    r->err = httpd_resp_sendstr_chunk(r->req, r->entry);
+    return r->err == ESP_OK;
+}
+
 static esp_err_t handle_list(httpd_req_t *req)
 {
-    // The HTTP task has a 6 KiB stack. Keep the shelf snapshot on the
-    // heap and send one JSON entry at a time.
-    reader_book_info_t *books = malloc(READER_MAX_BOOKS * sizeof(*books));
-    if (!books) return httpd_resp_send_500(req);
-    int n = reader_store_list(books, READER_MAX_BOOKS);
+    list_response_t *r = calloc(1, sizeof(*r));
+    if (!r) return httpd_resp_send_500(req);
+    r->req = req;
+    r->first = true;
     httpd_resp_set_type(req, "application/json; charset=utf-8");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
-    esp_err_t err = httpd_resp_send_chunk(req, "[", 1);
-    bool first = true;
-    for (int i = 0; i < n && err == ESP_OK; ++i) {
-        if (books[i].builtin) continue;
-        char name[READER_BOOK_TITLE_MAX * 6 + 1];
-        char id[READER_BOOK_ID_MAX * 6 + 1];
-        char entry[sizeof(name) + sizeof(id) + 48];
-        json_escape(books[i].title, name, sizeof(name));
-        json_escape(books[i].id, id, sizeof(id));
-        snprintf(entry, sizeof(entry), "%s{\"id\":\"%s\",\"name\":\"%s\",\"size\":%u}",
-                 first ? "" : ",", id, name, (unsigned)books[i].size);
-        err = httpd_resp_sendstr_chunk(req, entry);
-        first = false;
-    }
-    free(books);
+    r->err = httpd_resp_send_chunk(req, "[", 1);
+    if (r->err == ESP_OK) reader_store_visit(send_book, r);
+    esp_err_t err = r->err;
+    free(r);
     if (err == ESP_OK) err = httpd_resp_send_chunk(req, "]", 1);
     if (err == ESP_OK) err = httpd_resp_send_chunk(req, NULL, 0);
     return err;
@@ -417,10 +427,6 @@ static esp_err_t start_upload(httpd_req_t *req)
                             "{\"ok\":false,\"error\":\"剩余空间不足，请先删除部分书籍\"}");
     }
     esp_err_t start = reader_store_begin_upload(name, s_upload.id, sizeof(s_upload.id));
-    if (start == ESP_ERR_INVALID_SIZE) {
-        return upload_error(req, "书架已满",
-                            "{\"ok\":false,\"error\":\"书架已满，请先删除部分书籍\"}");
-    }
     if (start != ESP_OK) {
         return upload_error(req, "存储不可用",
                             "{\"ok\":false,\"error\":\"已有上传任务或存储不可用\"}");

@@ -3,82 +3,110 @@
 <meta charset="utf-8">
 <title>掌小读 · 商店图</title>
 <style>
+/* Render each article at 1080 × 1440, 1 CSS pixel per output pixel. The
+   240 × 320 frames are rendered with reader_ui.c, using sample book data.
+   The phone frame comes from assets/web/transfer.html with a local TXT. */
 *{box-sizing:border-box}
-body{margin:0;background:#ddd;font-family:"Noto Sans CJK SC",sans-serif}
-article{width:1080px;height:1440px;position:relative;overflow:hidden;background:#f5f3ee;color:#24231f;--red:#a64730}
-header{position:absolute;top:68px;left:84px;right:84px;display:flex;align-items:center;gap:22px;font-size:29px;letter-spacing:4px;font-weight:600}
-header:before{content:"";width:21px;height:31px;background:var(--red);clip-path:polygon(0 0,100% 0,100% 100%,50% 77%,0 100%)}
-header i{height:1px;flex:1;background:#cbc7bd;margin:0 8px}
-header span{font:25px monospace;letter-spacing:2px;color:#726e65}
-h1,p{position:absolute;left:82px;top:167px;margin:0}
-h1{font:800 88px/1.3 "Noto Serif CJK SC",serif;letter-spacing:2px}
-p{top:308px;font-size:34px;letter-spacing:1px;color:#706b62}
-figure{margin:0;position:absolute;overflow:hidden;border-radius:13.34% / 10%;box-shadow:0 42px 65px -24px #3d322740,0 8px 18px #40362312,0 0 0 1px #574c3a0c;background:#fffaf6}
+:root{--paper:#f5f3ee;--ink:#24231f;--muted:#6e695f;--accent:#a6482e;--line:#d1cdc2}
+body{margin:0;background:#ddd;color:var(--ink);font:400 32px/1.6 "Noto Sans CJK SC",sans-serif}
+article{width:1080px;height:1440px;position:relative;overflow:hidden;background:var(--paper);isolation:isolate}
+header{position:absolute;top:65px;left:78px;right:78px;display:flex;align-items:center;gap:20px;font-size:29px;letter-spacing:4px;font-weight:600}
+header:before{content:"";width:21px;height:31px;background:var(--accent);clip-path:polygon(0 0,100% 0,100% 100%,50% 77%,0 100%)}
+header i{height:1px;flex:1;background:var(--line);margin:0 10px}
+header span{font:25px monospace;letter-spacing:2px;color:var(--muted)}
+h1,p{position:absolute;left:76px;top:160px;margin:0}
+h1{font:800 88px/1.35 "Noto Serif CJK SC",serif;letter-spacing:1px}
+p{top:300px;font-size:35px;color:var(--muted)}
+figure{margin:0;position:absolute;overflow:hidden;border-radius:13.33% / 10%;box-shadow:0 38px 66px -24px #3d32273b,0 8px 18px #4036230e,0 0 0 1px #574c3a10}
 img{display:block;width:100%}
-.shelf figure:first-of-type{width:546px;left:99px;top:470px;transform:rotate(-6deg)}
-.shelf figure:last-of-type{width:450px;left:523px;top:690px;transform:rotate(7deg)}
-.shelf figure:last-of-type img{clip-path:inset(2px round 14% / 11%)}
-.read figure{width:690px;left:292px;top:446px}
-.sizes{position:absolute;left:84px;top:492px;height:808px;display:flex;flex-direction:column;justify-content:space-between;align-items:baseline;font:400 48px Georgia,serif;color:#8d887e}
-.sizes b{font-weight:400}
-.sizes b:nth-child(5){color:var(--red)}
-.toc figure:first-of-type{width:588px;left:85px;top:477px}
-.toc figure:last-of-type{left:484px;top:856px;width:526px;border-radius:54px;box-shadow:0 32px 70px #45372a24,0 0 0 1px #574c3a0b}
-.toc .excerpt{margin-top:-364px}
-.toc aside{position:absolute;left:741px;top:622px;font:italic 106px Georgia;color:var(--red)}
-.toc small{font:30px "Noto Sans CJK SC";color:#776f64}
-.controls figure{width:442px}
-.controls figure:first-of-type{left:78px;top:475px}
-.controls figure:last-of-type{right:78px;top:695px}
-.controls aside{position:absolute;font:42px Georgia,serif;color:var(--red);letter-spacing:1px}
-.controls aside:nth-of-type(1){left:108px;top:1130px}
-.controls aside:nth-of-type(2){left:586px;top:588px}
-.controls small{font:28px "Noto Sans CJK SC";color:#686259;margin-left:18px}
-.night{background:linear-gradient(90deg,#f5f3ee 50%,#282724 50%)}
-.night span{color:#cec9bd}
-.night i{background:linear-gradient(90deg,#cbc7bd 51%,#57554e 51%)}
-.night h1,.night p{left:0;width:100%;text-align:center;background:linear-gradient(90deg,#24231f 50%,#f5f3ee 50%);background-clip:text;color:transparent}
-.night figure{width:636px;left:222px;top:465px;background:linear-gradient(90deg,#fffaf6 50%,#121110 50%);box-shadow:0 30px 66px #0002}
-.night img+img{position:absolute;inset:0;clip-path:inset(0 0 0 50%)}
+aside{position:absolute;color:var(--muted);font-size:29px;line-height:1.7}
+b{font-weight:500;color:var(--ink);font-size:33px;display:block}
+em{font:500 62px/1.25 "Noto Serif CJK SC",serif;letter-spacing:-1px;color:var(--accent)}
+footer{position:absolute;top:1286px;left:78px;right:78px;border-top:1px solid var(--line);padding-top:25px;display:flex;align-items:baseline;justify-content:space-between;font-size:30px;color:var(--muted)}
+footer strong{font-weight:500;color:var(--ink)}
+.shelf .left{width:543px;left:91px;top:462px;transform:rotate(-6deg)}
+.shelf .right{width:459px;left:519px;top:696px;transform:rotate(6deg)}
+.shelf aside{left:691px;top:479px}
+.shelf em{display:block;font-size:55px;margin-bottom:7px}
+.transfer .device{width:386px;left:76px;top:508px}
+.transfer .phone{width:510px;right:76px;top:429px;border-radius:46px}
+.transfer aside{left:92px;top:1103px}
+.transfer b{margin-bottom:5px}
+.toc figure{width:438px;top:491px}
+.toc .left{left:78px}
+.toc .right{right:78px}
+.toc aside{top:1140px;width:438px;text-align:center}
+.toc aside:first-of-type{left:78px}
+.toc aside:last-of-type{right:78px}
+.toc footer em{font-size:44px}
+.controls .settings{width:486px;left:78px;top:525px}
+.controls .detail{width:389px;right:78px;border-radius:38px}
+.controls .font{top:430px;height:381px}
+.controls .font img{margin-top:-76px}
+.controls .auto{top:951px;height:271px}
+.controls .auto img{margin-top:-155px}
+.controls aside{right:78px;width:389px;text-align:center;font-size:30px}
+.controls aside:first-of-type{top:842px}
+.controls aside:nth-of-type(2){top:1256px}
+.controls .light{left:78px;width:486px;top:1256px}
+.theme .piece{left:78px;width:386px;height:285px;border-radius:40px}
+.theme .paper{top:478px;background:#fbf9f5}
+.theme .dark{top:923px;background:#121110}
+.theme .mint{width:487px;top:519px;right:78px}
+.theme aside{width:386px;text-align:center;left:78px;top:794px}
+.theme aside:nth-of-type(2){top:1242px}
+.theme aside:last-of-type{width:487px;left:auto;right:78px;top:1208px}
+.theme .piece img{height:253px;object-fit:cover;object-position:top}
+@media print{@page{size:1080px 1440px;margin:0}article{break-after:page;print-color-adjust:exact}}
 </style>
 <body>
 <article class="shelf">
 <h1>口袋里的书架</h1>
-<p>连上热点，就能传入 TXT 和 EPUB。</p>
-<figure><img src="../index.png" alt="书架"></figure>
-<figure><img src="../cover.png" alt="书籍封面"></figure>
+<p>三枚按键，离线读 TXT 和 EPUB。</p>
+<figure class="left"><img src="screens/shelf.png" alt="书架与内置示例"></figure>
+<aside><em>240 × 320</em>自动记住阅读进度</aside>
+<figure class="right"><img src="screens/read.png" alt="阅读页、章节与进度"></figure>
 </article>
-<article class="read">
-<h1>选个舒服的字号</h1>
-<p>七档字号可选，阅读进度留在页脚。</p>
-<div class="sizes"></div>
-<figure><img src="../book.png" alt="正文排版"></figure>
+<article class="transfer">
+<h1>连上热点，传本书</h1>
+<p>用手机浏览器提取正文、压缩并预排版。</p>
+<figure class="device"><img src="screens/hotspot.png" alt="设备热点与可用空间"></figure>
+<figure class="phone"><img src="screens/web.png" alt="手机端的缺字检查、预排版与上传"></figure>
+<aside><b>断线也能续传</b>重连热点，回到原页面。</aside>
+<footer><strong>传书前就能看</strong><span>缺字检查　·　目录项数　·　各字号页数</span></footer>
 </article>
 <article class="toc">
-<h1>翻回上次读的那页</h1>
-<p>按章节、书签或页码，直达正文。</p>
-<figure><img src="../mark.png" alt="目录"></figure>
-<aside>20 <small>页</small></aside>
-<figure><img class="excerpt" src="../book.png" alt="正文第 20 页"></figure>
+<h1>翻回喜欢的那一页</h1>
+<p>按章节跳转，也能凭一句原文找回书签。</p>
+<figure class="left"><img src="screens/marks.png" alt="按原文摘录查找书签"></figure>
+<figure class="right"><img src="screens/pages.png" alt="273 页按全书 10% 划分区间"></figure>
+<aside><b>书签带原文</b>阅读时长按上键添加</aside>
+<aside><b>页码按比例分组</b>默认每组占全书 10%</aside>
+<footer><strong>设置 › 页码分组</strong><em>1% – 100%</em></footer>
 </article>
 <article class="controls">
 <h1>按自己的节奏读</h1>
-<p>调好屏幕亮度，再选一个自动翻页间隔。</p>
-<figure><img src="../bright.png" alt="亮度"></figure>
-<aside>5–100%<small>屏幕亮度</small></aside>
-<figure><img src="../auto.png" alt="自动翻页"></figure>
-<aside>5–60 秒<small>自动翻页</small></aside>
+<p>字号随调随看，双击确定就能自动翻页。</p>
+<figure class="settings"><img src="screens/settings.png" alt="九项阅读设置"></figure>
+<figure class="detail font"><img src="screens/font.png" alt="16 px 字号预览"></figure>
+<aside>七档字号　12–20 px</aside>
+<figure class="detail auto"><img src="screens/auto.png" alt="10 秒自动翻页与快捷键"></figure>
+<aside>自动翻页　5–60 秒</aside>
+<aside class="light">十一档亮度　5%–100%</aside>
 </article>
-<article class="night">
-<h1>白天读　入夜读</h1>
-<p>亮色与淡绿　深色伴夜读</p>
-<figure><img src="../book.png" alt="亮色"><img src="../black.png" alt="深色"></figure>
+<article class="theme">
+<h1>换一张舒服的纸</h1>
+<p>三种主题可选，沉浸模式让正文铺满屏幕。</p>
+<figure class="piece paper"><img src="screens/read.png" alt="亮色主题"></figure>
+<aside>亮色</aside>
+<figure class="piece dark"><img src="screens/night.png" alt="深色主题"></figure>
+<aside>深色</aside>
+<figure class="mint"><img src="screens/mint.png" alt="淡绿主题下的沉浸阅读"></figure>
+<aside><b>淡绿 · 沉浸模式</b>隐藏标题、进度和按键提示</aside>
 </article>
 <script>
 document.querySelectorAll('article').forEach((page,i)=>{
  page.insertAdjacentHTML('afterbegin','<header>掌小读<i></i><span>0'+(i+1)+' / 05</span></header>');
 });
-document.querySelector('.sizes').innerHTML=[12,13,14,15,16,18,20].map(size=>
- '<b style="font-size:'+size*4+'px">'+size+'</b>').join('');
 </script>
 </body></html>

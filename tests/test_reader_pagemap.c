@@ -125,7 +125,7 @@ static void test_many_groups(void)
     }
 }
 
-static void test_truncated_keeps_the_count(void)
+static void test_compaction_keeps_all_pages(void)
 {
     static uint32_t anchors[3];
     reader_pagemap_t map;
@@ -133,15 +133,13 @@ static void test_truncated_keeps_the_count(void)
     reader_pagemap_init(&map, anchors, 3);
     reader_pagemap_build(&map, fixed_next, &ctx, ctx.book_size, NULL, NULL);
 
-    // The count stays exact, so the footer still reports the real total; only
-    // the indexed range stops.
-    CHECK(map.pages == 1000);
-    CHECK(map.groups == 3);
-    CHECK(map.truncated == 1);
+    CHECK(map.pages == 1000 && map.groups == 100 && map.stride == 64);
+    CHECK(!map.truncated && reader_anchor_count(&map) == 2);
+    CHECK(reader_pagemap_page_at(&map, fixed_next, &ctx, 99900) == 1000);
     uint32_t offset = 0;
     CHECK(reader_pagemap_offset_of(&map, fixed_next, &ctx, 21, &offset) == 1);
     CHECK(offset == 2000);
-    CHECK(reader_pagemap_offset_of(&map, fixed_next, &ctx, 31, &offset) == 0);
+    CHECK(reader_pagemap_offset_of(&map, fixed_next, &ctx, 31, &offset) == 1 && offset == 3000);
 }
 
 static void test_no_anchor_storage(void)
@@ -228,7 +226,7 @@ int main(void)
 {
     test_fixed_pages();
     test_many_groups();
-    test_truncated_keeps_the_count();
+    test_compaction_keeps_all_pages();
     test_no_anchor_storage();
     test_ragged_pages();
     test_empty_book();

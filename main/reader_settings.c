@@ -51,3 +51,39 @@ int reader_autopage_index(int seconds)
     }
     return best;
 }
+
+int reader_range_percent(int value)
+{
+    return value >= 1 && value <= 100 ? value : READER_RANGE_DEFAULT;
+}
+
+int reader_range_count(int pages, int percent)
+{
+    if (pages <= 0) return 0;
+    int count = 1 + 99 / reader_range_percent(percent);
+    return count < pages ? count : pages;
+}
+
+int reader_range_end(int pages, int percent, int n)
+{
+    if (n <= 0 || pages <= 0) return 0;
+    int count = reader_range_count(pages, percent);
+    if (n >= count) return pages;
+    // Round cumulative boundaries, reserving at least one page per remaining
+    // range. A short book can have fewer rows than the requested division.
+    if (pages == count) return n;
+    int end = (int)(((long long)pages * n * reader_range_percent(percent) + 50) / 100);
+    int limit = pages - (count - n);
+    return end < limit ? end : limit;
+}
+
+int reader_range_for_page(int pages, int percent, int page)
+{
+    int lo = 0, hi = reader_range_count(pages, percent) - 1;
+    while (lo < hi) {
+        int mid = (lo + hi) / 2;
+        if (reader_range_end(pages, percent, mid + 1) < page) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo;
+}
