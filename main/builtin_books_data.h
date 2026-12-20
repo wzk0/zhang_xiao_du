@@ -5,10 +5,10 @@
 
 #include <stddef.h>
 
-extern const unsigned char g_builtin_zdx_guide[2257];
+extern const unsigned char g_builtin_zdx_guide[2785];
 #define READER_ZDX_GUIDE_ORIG_SIZE 4372u
 #define READER_ZDX_GUIDE_TEXT_CHARS 1483u
-extern const unsigned char g_builtin_zdx_ginga[40327];
+extern const unsigned char g_builtin_zdx_ginga[41668];
 #define READER_ZDX_GINGA_ORIG_SIZE 81117u
 #define READER_ZDX_GINGA_TEXT_CHARS 26658u
 

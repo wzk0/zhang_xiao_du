@@ -370,8 +370,7 @@ static void pagemap_rebuild(const char *phase)
                          pagemap_progress_cb, (void *)phase);
     s_state.page_no = reader_pagemap_page_at(&s_state.pagemap, page_next_cb, NULL,
                                              s_state.page_offset);
-    // Cache it for the next open. Built-in books have no writable id, so the
-    // save is a no-op for them (they are small enough to re-page instantly).
+    // Only uploaded books need a writable fallback cache.
     reader_store_pagemap_save(s_state.current_id, history_layout_key(),
                               s_state.book_size, &s_state.pagemap);
     ESP_LOGI(TAG, "页数: 共 %u 页，当前第 %u 页", (unsigned)s_state.pagemap.pages,

@@ -33,7 +33,7 @@ def build():
         Path(tmp, "coverage.h").write_text("static const unsigned char coverage[] = {" +
                                            ",".join(map(str, bits)) + "};\n")
         target = Path(tmp, "index.wasm")
-        subprocess.run(["clang", "--target=wasm32", "-O3", "-mbulk-memory", "-nostdlib",
+        subprocess.run(["clang", "--target=wasm32", "-Oz", "-mbulk-memory", "-nostdlib",
                         "-ffreestanding", "-Itools/web_index", "-Imain", "-Iassets/fonts",
                         "-I" + tmp, "-Wl,--no-entry,--export-memory,--export=__heap_base,--strip-all",
                         *SOURCES, "-o", str(target)], cwd=ROOT, check=True)

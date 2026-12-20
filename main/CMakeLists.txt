@@ -19,10 +19,20 @@ idf_component_register(
          "builtin_books.c"
          "builtin_books_data.c"
     INCLUDE_DIRS "."
-    EMBED_TXTFILES "${CMAKE_CURRENT_LIST_DIR}/../assets/web/transfer.html"
     REQUIRES bsp nvs_flash esp_wifi esp_netif esp_event esp_http_server
              littlefs esp_partition esp_timer lwip uzlib
 )
+
+# The phone inflates the response. Keep the standalone HTML as the source
+# for release assets, browser tests and the built-in book generator.
+idf_build_get_property(python PYTHON)
+set(transfer_src "${CMAKE_CURRENT_LIST_DIR}/../assets/web/transfer.html")
+set(transfer_pack "${CMAKE_CURRENT_LIST_DIR}/../tools/pack_transfer.py")
+set(transfer_gz "${CMAKE_CURRENT_BINARY_DIR}/transfer.html.gz")
+add_custom_command(OUTPUT "${transfer_gz}"
+    COMMAND "${python}" "${transfer_pack}" "${transfer_src}" "${transfer_gz}"
+    DEPENDS "${transfer_src}" "${transfer_pack}" VERBATIM)
+target_add_binary_data(${COMPONENT_LIB} "${transfer_gz}" BINARY)
 
 # Leave room in the HTTP task's 6 KiB stack for request dispatch and storage I/O.
 set_source_files_properties(reader_transfer.c PROPERTIES

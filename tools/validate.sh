@@ -110,13 +110,16 @@ run_static_checks() {
     # zdx decoder: the exact C the firmware uses, decoded against fixtures
     # produced by tools/zdx_codec.py (same raw-deflate settings as pako).
     PYTHONDONTWRITEBYTECODE=1 python3 tests/test_reader_zdx.py
+    # Always compare embedded Flash indexes with a full native page walk.
+    "${CC:-cc}" -std=c11 -O2 -Wall -Wextra -Werror -Imain -Icomponents/uzlib \
+        tests/test_reader_preindex.c main/builtin_books.c main/builtin_books_data.c \
+        main/reader_preindex.c main/reader_layout.c \
+        main/reader_pagemap.c main/reader_text.c main/reader_zdx.c \
+        components/uzlib/{tinflate,crc32,adler32}.c -o "${test_dir}/preindex"
+    "${test_dir}/preindex"
     # The ESP-IDF container need not have Node. On development hosts compare
     # the actual embedded module and ZDX records to native pagination.
     if command -v node >/dev/null && node -e 'process.exit(Number(process.versions.node.split(".")[0]) < 18 ? 1 : 0)'; then
-        "${CC:-cc}" -std=c11 -O2 -Wall -Wextra -Werror -Imain -Icomponents/uzlib \
-            tests/test_reader_preindex.c main/reader_preindex.c main/reader_layout.c \
-            main/reader_pagemap.c main/reader_text.c main/reader_zdx.c \
-            components/uzlib/{tinflate,crc32,adler32}.c -o "${test_dir}/preindex"
         node tests/test_web_index.js "${test_dir}/indexed" "${test_dir}/damaged" "${test_dir}/native-toc"
         "${test_dir}/preindex" "${test_dir}/indexed"
         "${test_dir}/preindex" "${test_dir}/damaged" bad

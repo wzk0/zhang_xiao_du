@@ -62,8 +62,11 @@ jobs:
 
           ## 烧录与构建
 
-          初次安装可将 8 MB ESP32-C3 的合并镜像 `FoloToy-AI-Passport-full.bin`
-          从 `0x0` 烧录。合并烧录可能重置设置及书库。已有设备升级时，先确认分区表兼容，
+          **从 v0.0.7 及更早版本升级会清空设备数据。请保留原书文件，升级后重新传书。**
+          当前书库分区起点为 `0x280000`，旧分区设备请使用完整镜像。
+
+          初次安装或跨分区升级可将 8 MB ESP32-C3 的合并镜像 `FoloToy-AI-Passport-full.bin`
+          从 `0x0` 烧录。合并烧录可能重置设置及书库。只有确认分区表相同时，
           可只把应用镜像 `FoloToy-AI-Passport.bin` 写入 `0x10000`，保留数据分区。
           同目录的分段镜像可用 `python -m esptool --chip esp32c3 write_flash @flash_args` 烧录。
 

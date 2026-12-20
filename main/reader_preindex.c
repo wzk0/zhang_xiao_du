@@ -6,23 +6,24 @@
 // CRC covers key, length and payload. Only read the chosen record, without
 // allocating a second anchor array or disturbing the inflate scratch buffers.
 typedef struct {
-    FILE *fp;
+    reader_zdx_t *source;
+    uint32_t base;
     uint32_t left, crc, expected;
 } record_t;
 
 static int find_record(reader_zdx_t *z, uint32_t key, record_t *r)
 {
-    if (!z || !z->fp || !z->index_start) return 0;
+    if (!z || !z->index_start) return 0;
     uint32_t pos = z->index_start;
     for (int i = 0; i < 16; ++i) {
         uint8_t h[12];
         if ((uint64_t)pos + sizeof(h) > (uint32_t)z->file_size ||
-            fseek(z->fp, (long)pos, SEEK_SET) || fread(h, 1, sizeof(h), z->fp) != sizeof(h)) return 0;
+            reader_zdx_raw_seek(z, (long)pos) || reader_zdx_raw_read(z, h, sizeof(h)) != sizeof(h)) return 0;
         pos += sizeof(h);
         uint32_t len = get_u32(h + 4);
         if (!len || len > (uint32_t)z->file_size - pos) return 0;
         if (get_u32(h) == key) {
-            *r = (record_t){z->fp, len, uzlib_crc32(h, 8, UINT32_MAX), get_u32(h + 8)};
+            *r = (record_t){z, pos, len, uzlib_crc32(h, 8, UINT32_MAX), get_u32(h + 8)};
             return 1;
         }
         pos += len;
@@ -32,7 +33,7 @@ static int find_record(reader_zdx_t *z, uint32_t key, record_t *r)
 
 static int take(record_t *r, void *dst, unsigned n)
 {
-    if (n > r->left || fread(dst, 1, n, r->fp) != n) return 0;
+    if (n > r->left || reader_zdx_raw_read(r->source, dst, n) != n) return 0;
     r->crc = uzlib_crc32(dst, n, r->crc);
     r->left -= n;
     return 1;
@@ -78,9 +79,8 @@ int reader_preindex_chapters(reader_zdx_t *z, reader_book_index_t *out)
     memset(out, 0, sizeof(*out));
     int legacy = !find_record(z, 3, &r);
     if (legacy && !find_record(z, 2, &r)) return 0;
-    long base = ftell(r.fp);
     uint32_t length = r.left;
-    if (base < 0 || !word(&r, &chars) || chars != z->text_chars || chars > z->original_size ||
+    if (!word(&r, &chars) || chars != z->text_chars || chars > z->original_size ||
         !word(&r, &count) || !count || count > z->original_size || count > INT32_MAX) return 0;
     if (legacy ? count >= 64 : count > r.left / 9) return 0;
     uint32_t last = 8 + count * 8;
@@ -103,7 +103,7 @@ int reader_preindex_chapters(reader_zdx_t *z, reader_book_index_t *out)
     while (r.left) if (!take(&r, buf, r.left < sizeof(buf) ? r.left : sizeof(buf))) return 0;
     if (!valid(&r)) return 0;
     out->legacy = legacy;
-    out->directory = (uint32_t)base;
+    out->directory = r.base;
     out->length = length;
     out->count = (int)count;
     out->char_count = chars;
@@ -113,22 +113,22 @@ int reader_preindex_chapters(reader_zdx_t *z, reader_book_index_t *out)
 int reader_preindex_item(reader_zdx_t *z, const reader_book_index_t *idx, int i,
                          uint32_t *offset, char *title)
 {
-    if (!z || !z->fp || i < 0 || i >= idx->count || !idx->directory) return 0;
+    if (!z || i < 0 || i >= idx->count || !idx->directory) return 0;
     uint32_t at = idx->legacy ? idx->positions[i] : 8u + 8u * i;
     uint8_t b[12];
     unsigned skip = (!idx->legacy && i && title) ? 4 : 0;
     unsigned n = title ? (idx->legacy ? 5 : 8) : 4;
-    if (fseek(z->fp, idx->directory + at - skip, SEEK_SET) ||
-        fread(b, 1, n + skip, z->fp) != n + skip) return 0;
+    if (reader_zdx_raw_seek(z, idx->directory + at - skip) ||
+        reader_zdx_raw_read(z, b, n + skip) != n + skip) return 0;
     *offset = get_u32(b + skip);
     if (*offset >= z->original_size) return 0;
     if (!title) return 1;
     uint32_t start = idx->legacy ? at + 5 : (i ? get_u32(b) : 8u + 8u * idx->count);
     uint32_t end = idx->legacy ? start + b[4] : get_u32(b + skip + 4);
-    if (end <= start || end > idx->length || fseek(z->fp, idx->directory + start, SEEK_SET)) return 0;
+    if (end <= start || end > idx->length || reader_zdx_raw_seek(z, idx->directory + start)) return 0;
     n = end - start;
     if (n >= READER_TITLE_VIEW) n = READER_TITLE_VIEW - 1;
-    if (fread(title, 1, n, z->fp) != n) return 0;
+    if (reader_zdx_raw_read(z, title, n) != n) return 0;
     size_t used = 0, len;
     while (used < n) {
         uint32_t cp = reader_utf8_decode(title + used, n - used, &len);

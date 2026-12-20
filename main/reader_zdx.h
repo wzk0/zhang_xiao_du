@@ -93,6 +93,11 @@ typedef struct {
     unsigned char comp[READER_ZDX_COMP_CAP];
 } reader_zdx_t;
 
+// Raw container cursor for the decoder and optional index reader. Positions
+// here refer to compressed file bytes, not reader_zdx_read() text offsets.
+int reader_zdx_raw_seek(reader_zdx_t *z, long pos);
+size_t reader_zdx_raw_read(reader_zdx_t *z, void *buf, size_t len);
+
 // Validate the header and prepare the reader. Returns 0 on success, -1 when
 // the file is not a supported zdx (bad magic, version, sizes or truncated
 // table). The FILE is closed on failure only.

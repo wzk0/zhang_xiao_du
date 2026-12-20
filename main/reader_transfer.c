@@ -21,10 +21,10 @@
 #include <stdlib.h>
 #include <string.h>
 
-// Embedded at build time via EMBED_TXTFILES; the Chinese web page is NOT part of
+// Embedded at build time as a gzip stream; the Chinese web page is NOT part of
 // the on-device font inventory, so it lives outside main/ as an asset.
-extern const uint8_t transfer_html_start[] asm("_binary_transfer_html_start");
-extern const uint8_t transfer_html_end[] asm("_binary_transfer_html_end");
+extern const uint8_t transfer_html_start[] asm("_binary_transfer_html_gz_start");
+extern const uint8_t transfer_html_end[] asm("_binary_transfer_html_gz_end");
 
 static const char *TAG = "reader_transfer";
 
@@ -236,6 +236,7 @@ static esp_err_t handle_root(httpd_req_t *req)
 {
     httpd_resp_set_type(req, "text/html; charset=utf-8");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    httpd_resp_set_hdr(req, "Content-Encoding", "gzip");
     return httpd_resp_send(req, (const char *)transfer_html_start,
                            (ssize_t)(transfer_html_end - transfer_html_start));
 }
@@ -265,8 +266,7 @@ typedef struct {
     httpd_req_t *req;
     esp_err_t err;
     bool first;
-    char name[READER_BOOK_TITLE_MAX * 6 + 1];
-    char id[READER_BOOK_ID_MAX * 6 + 1];
+    // One buffer for both escaping and transmission, including JSON overhead.
     char entry[READER_BOOK_TITLE_MAX * 6 + READER_BOOK_ID_MAX * 6 + 64];
 } list_response_t;
 
@@ -274,12 +274,15 @@ static int send_book(const reader_book_info_t *book, void *ctx)
 {
     list_response_t *r = ctx;
     if (book->builtin) return 1;
-    json_escape(book->title, r->name, sizeof(r->name));
-    json_escape(book->id, r->id, sizeof(r->id));
-    snprintf(r->entry, sizeof(r->entry), "%s{\"id\":\"%s\",\"name\":\"%s\",\"size\":%u}",
-             r->first ? "" : ",", r->id, r->name, (unsigned)book->size);
+    char *buf = r->entry;
+    size_t cap = sizeof(r->entry);
+    size_t n = snprintf(buf, cap, "%s{\"id\":\"", r->first ? "" : ",");
+    n += json_escape(book->id, buf + n, cap - n);
+    n += snprintf(buf + n, cap - n, "\",\"name\":\"");
+    n += json_escape(book->title, buf + n, cap - n);
+    n += snprintf(buf + n, cap - n, "\",\"size\":%u}", (unsigned)book->size);
     r->first = false;
-    r->err = httpd_resp_sendstr_chunk(r->req, r->entry);
+    r->err = httpd_resp_send_chunk(r->req, buf, n);
     return r->err == ESP_OK;
 }
 

@@ -24,7 +24,7 @@ static int is_power_of_two(uint32_t v)
 
 // Source abstraction: uploaded books read from a FILE, built-in books from a
 // flash-backed memory image. Both seek to an absolute byte and read a block.
-static int src_seek(reader_zdx_t *z, long pos)
+int reader_zdx_raw_seek(reader_zdx_t *z, long pos)
 {
     if (pos < 0) return -1;
     if (z->fp) return fseek(z->fp, pos, SEEK_SET) == 0 ? 0 : -1;
@@ -36,7 +36,7 @@ static int src_seek(reader_zdx_t *z, long pos)
     return -1;
 }
 
-static size_t src_read(reader_zdx_t *z, void *buf, size_t len)
+size_t reader_zdx_raw_read(reader_zdx_t *z, void *buf, size_t len)
 {
     if (z->fp) return fread(buf, 1, len, z->fp);
     if (z->mem) {
@@ -85,9 +85,9 @@ static int open_prepared(reader_zdx_t *z)
     z->cache_index = NO_INDEX;
     z->dec_index = NO_INDEX;
 
-    if (src_seek(z, 0) != 0) return -1;
+    if (reader_zdx_raw_seek(z, 0) != 0) return -1;
     unsigned char h[READER_ZDX_HEADER_SIZE];
-    if (src_read(z, h, sizeof(h)) != sizeof(h)) return -1;
+    if (reader_zdx_raw_read(z, h, sizeof(h)) != sizeof(h)) return -1;
     if (memcmp(h, READER_ZDX_MAGIC, 4) != 0) return -1;
     if (h[4] != READER_ZDX_VERSION || (h[5] & 0xFEu) != 0) return -1;
 
@@ -119,8 +119,8 @@ static int open_prepared(reader_zdx_t *z)
     if (memcmp(h + 24, "ZXI1", 4) == 0) {
         uint32_t offset = rd_u32(h + 28);
         unsigned char entry[8];
-        if (offset < (uint32_t)size && src_seek(z, (long)table_end - 8) == 0 &&
-            src_read(z, entry, 8) == 8 &&
+        if (offset < (uint32_t)size && reader_zdx_raw_seek(z, (long)table_end - 8) == 0 &&
+            reader_zdx_raw_read(z, entry, 8) == 8 &&
             (uint64_t)rd_u32(entry) + rd_u32(entry + 4) == offset && offset >= table_end) {
             z->index_start = offset;
         }
@@ -155,8 +155,8 @@ static int chunk_source_read(TINF_DATA *d)
     if (z->comp_pos >= z->comp_len) return -1;
     size_t want = z->comp_len - z->comp_pos;
     if (want > READER_ZDX_COMP_CAP) want = READER_ZDX_COMP_CAP;
-    if (src_seek(z, (long)(z->comp_off + z->comp_pos)) != 0) return -1;
-    size_t got = src_read(z, z->comp, want);
+    if (reader_zdx_raw_seek(z, (long)(z->comp_off + z->comp_pos)) != 0) return -1;
+    size_t got = reader_zdx_raw_read(z, z->comp, want);
     if (got == 0) return -1;
     z->comp_pos += (uint32_t)got;
     d->source = z->comp;
@@ -173,9 +173,9 @@ static int chunk_begin(reader_zdx_t *z, uint32_t idx)
 
     long entry = (long)READER_ZDX_HEADER_SIZE +
                  (long)idx * (long)READER_ZDX_TABLE_ENTRY;
-    if (src_seek(z, entry) != 0) return -1;
+    if (reader_zdx_raw_seek(z, entry) != 0) return -1;
     unsigned char e[READER_ZDX_TABLE_ENTRY];
-    if (src_read(z, e, sizeof(e)) != sizeof(e)) return -1;
+    if (reader_zdx_raw_read(z, e, sizeof(e)) != sizeof(e)) return -1;
     uint32_t off = rd_u32(e);
     uint32_t len = rd_u32(e + 4);
     if ((uint64_t)off + len > (uint64_t)z->file_size) return -1;

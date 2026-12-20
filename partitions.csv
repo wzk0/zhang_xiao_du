@@ -3,16 +3,11 @@
 # A merged 0x0 flash leaves "books" blank; reader_store_init() formats it on
 # first boot. Layout rules live in AGENTS.md.
 #
-# factory is sized from the MEASURED application, not a guess. Building with
-# SDKCONFIG_DEFAULTS=sdkconfig.defaults (-Os, the configuration CI ships) gives a
-# 2.36 MiB image: seven Chinese font sizes instead of nine (~1.05 MiB of bitmap
-# and descriptor data), the 16 px fallback set, the built-in books, Wi-Fi, LVGL
-# and the application code. 2.5 MiB therefore leaves ~140 KiB of growth headroom
-# while every remaining byte goes to the book store.
-# Re-measure (build/FoloToy-AI-Passport.bin) before shrinking factory again: the
-# build fails loudly once the app no longer fits, but a silently full partition
-# is not the way to find out.
+# Release build (-Os), including the gzip transfer page and both indexed
+# books: ~2.35 MiB. Allocate 2.4375 MiB, leaving ~90 KiB for app growth.
+# The 5.5 MiB books partition starts 64 KiB earlier than in v0.0.7.
+# Changing the partition table invalidates the previous LittleFS layout.
 nvs,      data, nvs,     0x9000,   0x6000,
 phy_init, data, phy,     0xf000,   0x1000,
-factory,  app,  factory, 0x10000,  0x280000,
-books,    data, littlefs,0x290000, 0x570000,
+factory,  app,  factory, 0x10000,  0x270000,
+books,    data, littlefs,0x280000, 0x580000,

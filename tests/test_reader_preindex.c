@@ -1,5 +1,6 @@
 // Compare browser-produced records with a full device-side page walk.
 #include "reader_preindex.h"
+#include "builtin_books.h"
 #include "reader_layout.h"
 #include "../assets/fonts/reader_ascii_advance.h"
 #include <assert.h>
@@ -10,30 +11,36 @@ static reader_zdx_t book;
 static uint32_t anchors[READER_PAGEMAP_BUDGET];
 static char window[READER_PAGE_WINDOW], text[READER_LAYOUT_MAX_PAGE_BYTES];
 
-int main(int argc, char **argv)
+static void check_book(const char *mode, int builtin)
 {
-    assert(argc >= 2);
-    FILE *fp = fopen(argv[1], "rb");
-    assert(fp && !reader_zdx_open(&book, fp));
     reader_book_index_t index;
     reader_charset_report_t report;
     uint32_t crc;
     reader_pagemap_t map;
     reader_pagemap_init(&map, anchors, READER_PAGEMAP_BUDGET);
-    if (argc > 2 && !strcmp(argv[2], "bad")) {
+    if (!strcmp(mode, "bad")) {
         assert(!reader_preindex_chapters(&book, &index));
         assert(!reader_preindex_pages(&book, READER_LAYOUT_KEY(16, 0), &map));
         assert(!reader_preindex_report(&book, &report, &crc));
         assert(!reader_zdx_verify(&book));
-        fclose(fp);
-        return 0;
+        return;
     }
     assert(reader_preindex_report(&book, &report, &crc));
     assert(reader_preindex_chapters(&book, &index));
     assert(index.char_count == book.text_chars);
     for (int i = 0; i < index.count && i < READER_ROWS; ++i)
         assert(reader_preindex_item(&book, &index, i, &index.items[i].offset, index.items[i].title));
-    if (argc > 2 && !strcmp(argv[2], "epub")) {
+    if (builtin) {
+        assert(book.mem && !book.fp && index.directory && index.count > 0);
+        for (int i = 0; i < index.count; ++i) {
+            reader_chapter_info_t chapter;
+            assert(reader_preindex_item(&book, &index, i, &chapter.offset, chapter.title));
+            size_t n = strlen(chapter.title);
+            assert(n && reader_zdx_read(&book, chapter.offset, window, n) == n);
+            assert(!memcmp(window, chapter.title, n));
+        }
+        printf("%s: %d chapters, ", mode, index.count);
+    } else if (!strcmp(mode, "epub")) {
         assert(index.count == 3 && index.items[1].offset == strlen("正文😀\n"));
         assert(!strcmp(index.items[1].title, "中段"));
         assert(index.items[2].offset == strlen("正文😀\n中段文本\n\n"));
@@ -52,7 +59,8 @@ int main(int argc, char **argv)
         actual = uzlib_crc32(window, n, actual);
         pos += n;
     }
-    assert(~actual == crc && report.unsupported == 1 && report.sample[0] == 0x1f600);
+    assert(~actual == crc);
+    if (!builtin) assert(report.unsupported == 1 && report.sample[0] == 0x1f600);
     assert(!reader_preindex_pages(&book, READER_LAYOUT_KEY(16, 0) ^ 0x10000u, &map));
     for (int font = 0; font < READER_FONT_SIZE_COUNT; ++font) {
         const reader_font_metrics_t *m = &g_reader_font_metrics[font];
@@ -77,6 +85,21 @@ int main(int argc, char **argv)
             assert(!map.truncated && map.groups == groups);
         }
     }
-    fclose(fp);
     puts("reader_preindex: PASS (14 layouts)");
+}
+
+int main(int argc, char **argv)
+{
+    if (argc == 1) {
+        for (int i = 0; i < g_builtin_book_count; ++i) {
+            assert(!reader_builtin_open(&g_builtin_books[i], &book));
+            check_book(g_builtin_books[i].id, 1);
+            reader_zdx_close(&book);
+        }
+    } else {
+        FILE *fp = fopen(argv[1], "rb");
+        assert(fp && !reader_zdx_open(&book, fp));
+        check_book(argc > 2 ? argv[2] : "txt", 0);
+        fclose(fp);
+    }
 }

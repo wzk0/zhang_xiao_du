@@ -247,10 +247,12 @@ void reader_store_history_save(const char *id, uint32_t offset, uint32_t layout,
 int reader_store_pagemap_load(const char *id, uint32_t geometry, uint32_t book_size,
                               reader_pagemap_t *map)
 {
-    if (!s_store_mounted || !valid_uploaded_id(id) || !map) return 0;
+    if (!id || !map) return 0;
+    bool builtin = strncmp(id, "builtin:", 8) == 0;
+    if (!builtin && (!s_store_mounted || !valid_uploaded_id(id))) return 0;
     reader_zdx_t *z = zdx_for(id);
     if (z && z->original_size == book_size && reader_preindex_pages(z, geometry, map)) return 1;
-    if (!map->anchors || !map->capacity) return 0;
+    if (builtin || !map->anchors || !map->capacity) return 0;
     uint32_t pages = 0;
     size_t n = cache_read_ex(id, 'p', geometry, book_size, &pages, map->anchors,
                              map->capacity * sizeof(uint32_t));

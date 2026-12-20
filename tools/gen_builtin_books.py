@@ -11,7 +11,8 @@ progress are unchanged.
   python3 tools/gen_builtin_books.py          # regenerate (edit the .txt first)
   python3 tools/gen_builtin_books.py --check  # verify committed data is current
 
-The generated files are committed; normal builds never need to run this tool.
+Regeneration runs the offline web paginator using Node 18+. Normal builds
+and --check use committed images and do not require Node.
 
 `--check` is semantic, not byte-identical: raw-deflate output depends on the
 zlib build (zlib-ng and zlib 1.3 disagree by a few bytes on the same input), so
@@ -22,6 +23,8 @@ bytes without changing content; that diff is not worth committing.
 from __future__ import annotations
 
 import re
+import struct
+import subprocess
 import sys
 import zlib
 from pathlib import Path
@@ -62,6 +65,11 @@ def render() -> tuple[str, str, list[tuple[str, int, int, int]]]:
     for stem in ENTRIES:
         raw = extract_text(stem)
         blob = zdx_codec.encode(raw)
+        trailer = subprocess.run(
+            ["node", str(ROOT / "tools" / "builtin_index.cjs"),
+             str(zdx_codec.header_fields(blob)["text_chars"])],
+            input=raw, stdout=subprocess.PIPE, check=True).stdout
+        blob = blob[:24] + struct.pack("<4sI", b"ZXI1", len(blob)) + blob[32:] + trailer
         blobs.append(blob)
         f = zdx_codec.header_fields(blob)
         meta.append((stem, len(raw), len(blob), f["text_chars"]))
@@ -150,6 +158,10 @@ def check() -> bool:
         except (ValueError, AssertionError, zlib.error) as error:
             errors.append(f"{OUT_C.name}: {name} is not a valid zdx image: {error}")
             continue
+        last = zdx_codec.HEADER_SIZE + (fields["count"] - 1) * zdx_codec.TABLE_ENTRY
+        end = sum(struct.unpack_from("<II", blob, last))
+        if blob[24:32] != struct.pack("<4sI", b"ZXI1", end) or end >= len(blob):
+            errors.append(f"{OUT_C.name}: {name} is missing its built-in index")
         if decoded != extract_text(stem):
             errors.append(f"{OUT_C.name}: {name} does not decode to "
                           f"assets/books/{stem}.txt")
